@@ -90,3 +90,9 @@ coverage.xml
 .dmypy.json
 dmypy.json
 
+# Локальный рантайм make dev (PID-файлы, логи)
+.dev/
+
+# React SPA — живёт в ветке saas-rewrite, в прод-ветке не отслеживается
+frontend/
+

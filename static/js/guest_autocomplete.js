@@ -384,6 +384,32 @@
         }, 150);
     });
     
+    // Скрываем и уничтожаем dropdown при закрытии модального окна.
+    // Dropdown добавляется в document.body, поэтому сам по себе он не исчезает
+    // вместе с модалкой — его нужно убрать явно, иначе меню «зависает» на экране.
+    document.addEventListener('hide.bs.modal', function(e) {
+        var modal = e.target;
+        var inputs = modal.querySelectorAll('input[data-guest-autocomplete], input#guest_name, input[name="guest_name"]');
+        inputs.forEach(function(input) {
+            if (input._autocompleteInstance) {
+                try {
+                    input._autocompleteInstance.destroy();
+                } catch (err) {
+                    console.warn('Error destroying autocomplete on modal hide:', err);
+                }
+                input._autocompleteInstance = null;
+            }
+        });
+    });
+
+    // Подстраховка: убираем любые «осиротевшие» dropdown-меню, оставшиеся в DOM.
+    function removeOrphanDropdowns() {
+        document.querySelectorAll('.guest-autocomplete-dropdown').forEach(function(el) {
+            el.remove();
+        });
+    }
+    document.addEventListener('hidden.bs.modal', removeOrphanDropdowns);
+
     // Экспортируем функцию для ручной инициализации
     window.GuestAutocomplete = {
         init: initGuestAutocomplete,

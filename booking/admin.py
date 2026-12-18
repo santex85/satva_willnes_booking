@@ -122,7 +122,18 @@ class BookingAdmin(admin.ModelAdmin):
     form = BookingAdminForm
     list_display = ('start_time', 'guest_name', 'service_variant', 'specialist', 'cabinet', 'status')
     list_filter = ('status', 'specialist', 'start_time')
+    list_select_related = ('service_variant__service', 'specialist', 'cabinet')
     readonly_fields = ('end_time',)
+
+    def delete_model(self, request, obj):
+        from booking.booking_service import delete_booking
+        delete_booking(obj, user=request.user, reason='Удалено в админ-панели', request=request)
+
+    def delete_queryset(self, request, queryset):
+        from booking.booking_service import delete_booking
+        for obj in queryset:
+            if Booking.objects.filter(pk=obj.pk).exists():
+                delete_booking(obj, user=request.user, reason='Удалено в админ-панели', request=request)
 
 
 @admin.register(SpecialistScheduleException)

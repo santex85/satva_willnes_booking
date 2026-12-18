@@ -73,47 +73,8 @@ def check_restore_conflicts(booking_data, series_data=None):
         if conflicts:
             return conflicts
         
-        # Если есть серия, проверяем все вхождения
-        if series_data:
-            from .models import BookingSeries
-            series = BookingSeries()
-            series.frequency = series_data.get('frequency')
-            series.interval = series_data.get('interval')
-            series.start_time = start_time
-            series.end_date = None
-            if series_data.get('end_date'):
-                from datetime import date
-                end_date_str = series_data.get('end_date')
-                if isinstance(end_date_str, str):
-                    series.end_date = date.fromisoformat(end_date_str.split('T')[0])
-                else:
-                    series.end_date = end_date_str
-            series.occurrence_count = series_data.get('occurrence_count')
-            series.weekdays = series_data.get('weekdays', [])
-            excluded_dates = series_data.get('excluded_dates', [])
-            if excluded_dates:
-                from datetime import date
-                parsed_excluded = []
-                for d in excluded_dates:
-                    if isinstance(d, str):
-                        parsed_excluded.append(date.fromisoformat(d.split('T')[0]))
-                    else:
-                        parsed_excluded.append(d)
-                series.excluded_dates = parsed_excluded
-            
-            occurrences = series.generate_datetimes()
-            if occurrences:
-                # Импортируем функцию из views
-                from booking.views import detect_occurrence_conflicts
-                series_conflicts = detect_occurrence_conflicts(
-                    occurrences,
-                    service_variant=service_variant,
-                    specialist=specialist,
-                    cabinet=cabinet
-                )
-                if series_conflicts:
-                    return {'series_conflicts': series_conflicts}
-        
+        # Брони серии восстанавливаются по одной: каждая проверяется сама по себе,
+        # без генерации всех дат серии (иначе «конфликтуют» уже восстановленные соседи).
         return None
         
     except Exception as e:
@@ -121,160 +82,133 @@ def check_restore_conflicts(booking_data, series_data=None):
         return {'error': f'Ошибка при проверке конфликтов: {str(e)}'}
 
 
+def _parse_dt(value):
+    from datetime import datetime
+    if not value:
+        return None
+    parsed = datetime.fromisoformat(str(value).replace('Z', '+00:00'))
+    return timezone.make_aware(parsed) if timezone.is_naive(parsed) else parsed
+
+
+def _parse_date(value):
+    from datetime import date
+    if not value:
+        return None
+    return date.fromisoformat(str(value).split('T')[0])
+
+
+def _restore_series_object(deleted_booking, restored_by):
+    """Вернуть существующую серию как есть или воссоздать удалённую по её собственным данным."""
+    if not deleted_booking.series_id:
+        return None
+    existing = BookingSeries.objects.filter(pk=deleted_booking.series_id).first()
+    if existing is not None:
+        return existing  # серия жива — её правило не трогаем
+    data = deleted_booking.series_data or {}
+    if not data.get('frequency'):
+        return None
+    return BookingSeries.objects.create(
+        id=deleted_booking.series_id,
+        start_time=_parse_dt(data.get('start_time')) or _parse_dt(deleted_booking.booking_data.get('start_time')),
+        frequency=data.get('frequency'),
+        interval=data.get('interval') or 1,
+        occurrence_count=data.get('occurrence_count'),
+        end_date=_parse_date(data.get('end_date')),
+        weekdays=list(data.get('weekdays') or []),
+        excluded_dates=[str(d).split('T')[0] for d in (data.get('excluded_dates') or [])],
+        created_by_id=data.get('created_by_id'),
+    )
+
+
 @transaction.atomic
-def restore_booking(deleted_booking_id, restored_by=None):
+def restore_booking(deleted_booking_id, restored_by=None, force=False):
     """
-    Восстанавливает удаленное бронирование.
-    
-    Args:
-        deleted_booking_id: ID записи DeletedBooking
-        restored_by: Пользователь, который восстанавливает
-    
+    Восстанавливает удалённое бронирование (с исходным id, комментарием и гостем).
+    force=True — восстановить, несмотря на занятость специалиста/кабинета
+    (нерабочее время специалиста — запрет всегда).
+
     Returns:
         tuple: (success: bool, booking: Booking or None, message: str)
     """
+    from django.contrib.auth.models import User
+    from .log_utils import log_booking_action
+    from .models import BookingLog, Guest
+
     try:
-        deleted_booking = DeletedBooking.objects.get(id=deleted_booking_id)
-        
+        deleted_booking = DeletedBooking.objects.select_for_update().get(id=deleted_booking_id)
         if deleted_booking.restored:
             return False, None, 'Бронирование уже было восстановлено ранее'
-        
         booking_data = deleted_booking.booking_data
         if not booking_data:
             return False, None, 'Данные бронирования отсутствуют'
-        
-        # Проверяем конфликты
-        conflicts = check_restore_conflicts(booking_data, deleted_booking.series_data)
+
+        conflicts = check_restore_conflicts(booking_data)
         if conflicts:
             if 'error' in conflicts:
                 return False, None, conflicts['error']
-            elif 'series_conflicts' in conflicts:
-                return False, None, 'Обнаружены конфликты при восстановлении серии'
-            else:
-                conflict_messages = []
+            if not force:
+                parts = []
                 if conflicts.get('specialist_busy'):
-                    conflict_messages.append('специалист занят')
+                    parts.append('специалист занят')
                 if conflicts.get('cabinet_busy'):
-                    conflict_messages.append('кабинет занят')
-                if conflicts.get('specialist_not_available'):
-                    conflict_messages.append('специалист не работает')
+                    parts.append('кабинет занят')
                 if conflicts.get('cabinet_not_available'):
-                    conflict_messages.append('кабинет недоступен')
-                return False, None, f'Конфликты: {", ".join(conflict_messages)}'
-        
-        # Восстанавливаем связанные объекты
-        service_variant = ServiceVariant.objects.get(id=booking_data['service_variant_id'])
-        specialist = SpecialistProfile.objects.get(id=booking_data['specialist_id'])
-        cabinet = Cabinet.objects.get(id=booking_data['cabinet_id'])
-        
-        # Парсим время
-        from datetime import datetime
-        start_time_str = booking_data['start_time']
-        start_time = datetime.fromisoformat(start_time_str.replace('Z', '+00:00'))
-        if timezone.is_naive(start_time):
-            start_time = timezone.make_aware(start_time)
-        
-        end_time_str = booking_data.get('end_time')
-        if end_time_str:
-            end_time = datetime.fromisoformat(end_time_str.replace('Z', '+00:00'))
-            if timezone.is_naive(end_time):
-                end_time = timezone.make_aware(end_time)
-        else:
-            # Вычисляем end_time автоматически
-            from .models import SystemSettings
-            settings = SystemSettings.get_solo()
-            total_duration = service_variant.duration_minutes + settings.buffer_time_minutes
-            from datetime import timedelta
-            end_time = start_time + timedelta(minutes=total_duration)
-        
-        # Восстанавливаем серию, если была
-        series = None
-        if deleted_booking.series_data and deleted_booking.series_id:
-            series_data = deleted_booking.series_data
-            series, created = BookingSeries.objects.get_or_create(
-                id=deleted_booking.series_id,
-                defaults={
-                    'start_time': start_time,
-                    'frequency': series_data.get('frequency'),
-                    'interval': series_data.get('interval'),
-                    'occurrence_count': series_data.get('occurrence_count'),
-                    'end_date': None,
-                    'weekdays': series_data.get('weekdays', []),
-                    'excluded_dates': [],
-                    'created_by': restored_by,
-                }
-            )
-            if not created:
-                # Серия уже существует, обновляем её
-                series.start_time = start_time
-                series.frequency = series_data.get('frequency')
-                series.interval = series_data.get('interval')
-                series.occurrence_count = series_data.get('occurrence_count')
-                series.end_date = None
-                if series_data.get('end_date'):
-                    from datetime import date
-                    end_date_str = series_data.get('end_date')
-                    if isinstance(end_date_str, str):
-                        series.end_date = date.fromisoformat(end_date_str.split('T')[0])
-                series.weekdays = series_data.get('weekdays', [])
-                excluded_dates = series_data.get('excluded_dates', [])
-                if excluded_dates:
-                    from datetime import date
-                    parsed_excluded = []
-                    for d in excluded_dates:
-                        if isinstance(d, str):
-                            parsed_excluded.append(date.fromisoformat(d.split('T')[0]))
-                        else:
-                            parsed_excluded.append(d)
-                    series.excluded_dates = parsed_excluded
-                series.save()
-        
-        # Создаем бронирование
-        created_by_id = booking_data.get('created_by_id')
-        created_by = None
-        if created_by_id:
-            from django.contrib.auth.models import User
-            try:
-                created_by = User.objects.get(id=created_by_id)
-            except User.DoesNotExist:
-                pass
-        
-        booking = Booking.objects.create(
-            guest_name=booking_data['guest_name'],
-            guest_room_number=booking_data.get('guest_room_number', ''),
-            comment=booking_data.get('comment', ''),
-            service_variant=service_variant,
-            specialist=specialist,
-            cabinet=cabinet,
-            start_time=start_time,
-            end_time=end_time,
-            status=booking_data.get('status', 'confirmed'),
+                    parts.append('кабинет недоступен')
+                if conflicts.get('specialist_not_available'):
+                    parts.append('специалист не работает')
+                return False, None, f'Конфликты: {", ".join(parts)}. Можно восстановить, подтвердив конфликт.'
+
+        series = _restore_series_object(deleted_booking, restored_by)
+        original_id = booking_data.get('id') or deleted_booking.original_id
+        id_free = original_id and not Booking.objects.filter(pk=original_id).exists()
+        guest = None
+        if booking_data.get('guest_id'):
+            guest = Guest.objects.filter(pk=booking_data['guest_id']).first()
+        created_by = User.objects.filter(pk=booking_data.get('created_by_id')).first() \
+            if booking_data.get('created_by_id') else None
+
+        booking = Booking(
+            id=original_id if id_free else None,
+            guest=guest,
+            guest_name=booking_data.get('guest_name') or '',
+            guest_room_number=booking_data.get('guest_room_number') or '',
+            comment=booking_data.get('comment') or '',
+            service_variant_id=booking_data['service_variant_id'],
+            specialist_id=booking_data['specialist_id'],
+            cabinet_id=booking_data['cabinet_id'],
+            start_time=_parse_dt(booking_data['start_time']),
+            status=booking_data.get('status') or 'confirmed',
             created_by=created_by or restored_by,
             series=series,
-            sequence=booking_data.get('sequence', 1),
+            sequence=booking_data.get('sequence') or 1,
         )
-        
-        # Помечаем как восстановленное
+        booking.save(force_insert=True)
+
+        if id_free:  # история снова привязана к брони
+            BookingLog.objects.filter(booking_ref_id=original_id, booking__isnull=True).update(booking=booking)
+        log_booking_action(booking=booking, action='restored', user=restored_by,
+                           message=f'Восстановлено из корзины (удалено {timezone.localtime(deleted_booking.deleted_at):%d.%m.%Y %H:%M})')
+
         deleted_booking.restored = True
         deleted_booking.restored_at = timezone.now()
         deleted_booking.restored_by = restored_by
         deleted_booking.save()
-        
         logger.info(f"Booking {booking.id} restored from DeletedBooking {deleted_booking_id}")
-        
         return True, booking, 'Бронирование успешно восстановлено'
-        
+
     except DeletedBooking.DoesNotExist:
         return False, None, 'Запись об удаленном бронировании не найдена'
     except SpecialistUnavailableError as e:
+        transaction.set_rollback(True)
         return False, None, e.message
     except Exception as e:
+        transaction.set_rollback(True)
         logger.error(f"Error restoring booking {deleted_booking_id}: {e}", exc_info=True)
-        return False, None, f'Ошибка при восстановлении: {str(e)}'
+        return False, None, 'Ошибка при восстановлении. Подробности — в журнале сервера.'
 
 
 @transaction.atomic
-def restore_series(deleted_booking_id, restored_by=None):
+def restore_series(deleted_booking_id, restored_by=None, force=False):
     """
     Восстанавливает всю серию бронирований.
     
@@ -304,14 +238,16 @@ def restore_series(deleted_booking_id, restored_by=None):
         errors = []
         
         for deleted in deleted_bookings:
-            success, booking, message = restore_booking(deleted.id, restored_by)
+            success, booking, message = restore_booking(deleted.id, restored_by, force=force)
             if success:
                 restored_bookings.append(booking)
             else:
                 errors.append(f"Бронирование {deleted.original_id}: {message}")
         
         if errors:
-            return False, restored_bookings, f'Восстановлено {len(restored_bookings)}, ошибок: {len(errors)}. {"; ".join(errors[:3])}'
+            # Серия восстанавливается целиком или никак — частичное восстановление откатываем.
+            transaction.set_rollback(True)
+            return False, [], f'Серия не восстановлена: ошибок {len(errors)}. {"; ".join(errors[:3])}'
         
         return True, restored_bookings, f'Восстановлено {len(restored_bookings)} бронирований серии'
         

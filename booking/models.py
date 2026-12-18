@@ -434,81 +434,69 @@ class BookingSeries(models.Model):
             # 29 февраля в невисокосный год -> 28 февраля
             return dt.replace(month=2, day=28, year=dt.year + years)
 
+    # Защита от бесконечных серий: не больше 500 повторений и 5 лет.
+    MAX_OCCURRENCES = 500
+    MAX_YEARS = 5
+
     def generate_datetimes(self, *, from_datetime=None):
         """
-        Генерирует список дат начала для серии.
-        Возвращает список aware datetime. Использует настройки окончания.
-        """
-        if not from_datetime:
-            current = timezone.localtime(self.start_time) if timezone.is_aware(self.start_time) else self.start_time
-        else:
-            current = from_datetime
+        Даты начала повторений (aware datetime, по местному времени салона).
 
-        tz = timezone.get_current_timezone()
-        if timezone.is_naive(current):
-            current = timezone.make_aware(current, tz)
+        Каждое k-е повторение считается от исходной даты (без накопления сдвига):
+          * ежемесячно с 31-го: 31.01 → 28.02 → 31.03 (а не 28.03);
+          * ежегодно с 29.02: в невисокосные годы 28.02, в високосные снова 29.02;
+          * еженедельно по дням недели: неделя считается от понедельника недели старта,
+            дни раньше дня старта в первой неделе пропускаются, в следующих — входят;
+            единственный выбранный день недели тоже учитывается.
+        Исключённые даты пропускаются и не расходуют количество повторений.
+        """
+        import datetime as _dt
+
+        start = from_datetime or self.start_time
+        if timezone.is_naive(start):
+            start = timezone.make_aware(start)
+        local_start = timezone.localtime(start)
+        start_date, start_clock = local_start.date(), local_start.time().replace(tzinfo=None)
+        excluded = {str(d).split('T')[0] for d in (self.excluded_dates or [])}
+        interval = max(1, self.interval or 1)
+        remaining = self.occurrence_count
+        hard_limit = self._add_years(start_date, self.MAX_YEARS)
+        limit_date = min(self.end_date, hard_limit) if self.end_date else hard_limit
+
+        def candidates():
+            k = 0
+            if self.frequency == self.FREQUENCY_WEEKLY:
+                weekdays = sorted(set(self.weekdays or [])) or [start_date.weekday()]
+                week_start = start_date - _dt.timedelta(days=start_date.weekday())
+                while True:
+                    base = week_start + _dt.timedelta(weeks=k * interval)
+                    for weekday in weekdays:
+                        day = base + _dt.timedelta(days=weekday)
+                        if day >= start_date:
+                            yield day
+                    k += 1
+            while True:
+                if self.frequency == self.FREQUENCY_DAILY:
+                    yield start_date + _dt.timedelta(days=k * interval)
+                elif self.frequency == self.FREQUENCY_MONTHLY:
+                    yield self._add_months(start_date, k * interval)
+                elif self.frequency == self.FREQUENCY_YEARLY:
+                    yield self._add_years(start_date, k * interval)
+                else:
+                    if k == 0:
+                        yield start_date
+                    return
+                k += 1
 
         occurrences = []
-        excluded = set(self.excluded_dates or [])
-        remaining = self.occurrence_count
-        frequency = self.frequency
-        interval = max(1, self.interval or 1)
-        weekdays = sorted(set(self.weekdays or []))
-
-        def add_occurrence(dt):
-            local_dt = timezone.localtime(dt)
-            if local_dt.date().isoformat() in excluded:
-                return False
-            occurrences.append(dt)
-            return True
-
-        if frequency == self.FREQUENCY_WEEKLY and not weekdays:
-            weekdays = [current.weekday()]
-
-        while True:
-            if remaining is not None and remaining <= 0:
+        for day in candidates():
+            if day > limit_date or len(occurrences) >= self.MAX_OCCURRENCES:
                 break
-
-            if self.end_date and timezone.localtime(current).date() > self.end_date:
+            if remaining is not None and len(occurrences) >= remaining:
                 break
-
-            # Для еженедельных повторов с несколькими днями
-            if frequency == self.FREQUENCY_WEEKLY and len(weekdays) > 1:
-                week_start = current - timedelta(days=current.weekday())
-                for weekday in weekdays:
-                    candidate = week_start + timedelta(days=weekday)
-                    candidate = candidate.replace(hour=current.hour, minute=current.minute, second=current.second, microsecond=current.microsecond)
-                    if candidate < current:
-                        continue
-                    candidate = candidate.astimezone(tz) if timezone.is_aware(self.start_time) else timezone.make_aware(candidate, tz)
-                    if self.end_date and timezone.localtime(candidate).date() > self.end_date:
-                        continue
-                    if add_occurrence(candidate):
-                        if remaining is not None:
-                            remaining -= 1
-                            if remaining <= 0:
-                                break
-                current = current + timedelta(weeks=interval)
+            if day.isoformat() in excluded:
                 continue
-
-            if add_occurrence(current):
-                if remaining is not None:
-                    remaining -= 1
-
-            if remaining is not None and remaining <= 0:
-                break
-
-            if frequency == self.FREQUENCY_DAILY:
-                current = current + timedelta(days=interval)
-            elif frequency == self.FREQUENCY_WEEKLY:
-                current = current + timedelta(weeks=interval)
-            elif frequency == self.FREQUENCY_MONTHLY:
-                current = self._add_months(current, interval)
-            elif frequency == self.FREQUENCY_YEARLY:
-                current = self._add_years(current, interval)
-            else:
-                break
-
+            occurrences.append(timezone.make_aware(_dt.datetime.combine(day, start_clock)))
         return occurrences
 
 
@@ -549,6 +537,10 @@ class Guest(models.Model):
 
 class Booking(models.Model):
     """Бронирование"""
+    # Статусы, которые НЕ занимают время специалиста и кабинет. Все остальные
+    # («Не подтверждено», «Подтверждено», «Оплачено», «Выполнено») — занимают.
+    NON_BLOCKING_STATUSES = ('canceled',)
+
     STATUS_CHOICES = [
         ('unconfirmed', 'Не подтверждено'),
         ('confirmed', 'Подтверждено'),
@@ -638,14 +630,38 @@ class Booking(models.Model):
     @classmethod
     def from_db(cls, db, field_names, values):
         instance = super().from_db(db, field_names, values)
-        if all(f in instance.__dict__ for f in cls._SLOT_FIELDS):
-            instance._original_slot = tuple(instance.__dict__[f] for f in cls._SLOT_FIELDS)
+        instance._snapshot()
         return instance
 
     def refresh_from_db(self, *args, **kwargs):
         super().refresh_from_db(*args, **kwargs)
+        self._snapshot()
+
+    def _snapshot(self):
+        """Запомнить значения, загруженные из БД, чтобы понимать, что именно меняется при save()."""
         if all(f in self.__dict__ for f in self._SLOT_FIELDS):
             self._original_slot = tuple(self.__dict__[f] for f in self._SLOT_FIELDS)
+        if 'guest_name' in self.__dict__:
+            self._original_guest_name = self.__dict__['guest_name']
+
+    def _resolve_guest(self):
+        """
+        Привязать бронь к карточке гостя по имени (нормализованному).
+        Перепривязываем, только если гостя нет или имя действительно изменили — иначе
+        обычная правка статуса откатила бы ручные слияния гостей.
+        """
+        from booking.guest_utils import normalize_guest_name
+
+        name = ' '.join((self.guest_name or '').split())
+        if not name:
+            if self.guest_id:
+                self.guest_name = self.guest.display_name
+            return
+        name_changed = self._state.adding or getattr(self, '_original_guest_name', name) != self.guest_name
+        normalized = normalize_guest_name(name)
+        if self.guest_id is None or (name_changed and self.guest.normalized_name != normalized):
+            self.guest, _ = Guest.objects.get_or_create(normalized_name=normalized,
+                                                        defaults={'display_name': name})
 
     def needs_availability_check(self):
         """
@@ -668,17 +684,34 @@ class Booking(models.Model):
             or status == 'canceled'
         )
 
+    def _slot_moved(self):
+        original = getattr(self, '_original_slot', None)
+        if self._state.adding or original is None or self.end_time is None:
+            return True
+        start, _specialist, variant_id, _status = original
+        return start != self.start_time or variant_id != self.service_variant_id
+
     def save(self, *args, skip_availability_check=False, **kwargs):
-        """Рассчитываем end_time автоматически и не даём записать к мастеру в нерабочее время."""
+        """
+        * не даёт записать к мастеру в нерабочее время (при создании/переносе);
+        * end_time = начало + длительность + буфер — пересчитывается только при создании,
+          смене времени или услуги (правка статуса не сдвигает историю при смене буфера);
+        * привязывает бронь к карточке гостя.
+        """
         if not skip_availability_check and self.needs_availability_check():
             from booking.availability import ensure_specialist_available
 
             ensure_specialist_available(self.specialist, self.start_time, self.service_variant.duration_minutes)
-        settings = SystemSettings.get_solo()
-        total_duration = self.service_variant.duration_minutes + settings.buffer_time_minutes
-        self.end_time = self.start_time + timedelta(minutes=total_duration)
+        if self._slot_moved():
+            settings = SystemSettings.get_solo()
+            total_duration = self.service_variant.duration_minutes + settings.buffer_time_minutes
+            self.end_time = self.start_time + timedelta(minutes=total_duration)
+        self._resolve_guest()
+        update_fields = kwargs.get('update_fields')
+        if update_fields is not None:
+            kwargs['update_fields'] = set(update_fields) | {'end_time', 'guest', 'guest_name'}
         super().save(*args, **kwargs)
-        self._original_slot = tuple(getattr(self, f) for f in self._SLOT_FIELDS)
+        self._snapshot()
 
 
 class CabinetClosure(models.Model):
@@ -870,13 +903,24 @@ class BookingLog(models.Model):
         ('series_created', 'Создана серия'),
         ('series_updated', 'Обновлена серия'),
         ('duplicated', 'Скопировано'),
+        ('restored', 'Восстановлено'),
     ]
-    
+
+    # История переживает удаление брони: связь обнуляется, а id брони остаётся в booking_ref_id.
     booking = models.ForeignKey(
         Booking,
-        on_delete=models.CASCADE,
+        on_delete=models.SET_NULL,
+        null=True,
+        blank=True,
         related_name='logs',
         verbose_name='Бронирование'
+    )
+    booking_ref_id = models.BigIntegerField(
+        null=True,
+        blank=True,
+        db_index=True,
+        verbose_name='ID бронирования',
+        help_text='Сохраняется и после удаления брони'
     )
     action = models.CharField(
         max_length=50,
@@ -927,8 +971,14 @@ class BookingLog(models.Model):
             models.Index(fields=['user']),
         ]
     
+    def save(self, *args, **kwargs):
+        if self.booking_ref_id is None and self.booking_id is not None:
+            self.booking_ref_id = self.booking_id
+        super().save(*args, **kwargs)
+
     def __str__(self):
-        return f"{self.booking.id} - {self.get_action_display()} ({timezone.localtime(self.created_at).strftime('%d.%m.%Y %H:%M')})"
+        created = timezone.localtime(self.created_at).strftime('%d.%m.%Y %H:%M') if self.created_at else ''
+        return f"{self.booking_ref_id} - {self.get_action_display()} ({created})"
 
 
 class UserApiKey(models.Model):

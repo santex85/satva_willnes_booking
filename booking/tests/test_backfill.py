@@ -43,19 +43,20 @@ class BackfillGuestsTestCase(TestCase):
         self._booking('Иван Иванов', days=3)
 
     def _booking(self, guest_name, days):
-        # Исторические («legacy») брони из прошлого — вставляем как есть, без проверки графика.
-        booking = Booking(
+        # Исторические («legacy») брони без карточки гостя — вставляем напрямую (bulk_create),
+        # в обход Booking.save(), как они лежат в старых данных.
+        start = timezone.now() - timedelta(days=days)
+        return Booking.objects.bulk_create([Booking(
             guest=None,
             guest_name=guest_name,
             service_variant=self.variant,
             specialist=self.specialist,
             cabinet=self.cabinet,
-            start_time=timezone.now() - timedelta(days=days),
+            start_time=start,
+            end_time=start + timedelta(minutes=75),
             status='confirmed',
             created_by=self.user,
-        )
-        booking.save(skip_availability_check=True)
-        return booking
+        )])[0]
 
     def test_dry_run_creates_nothing(self):
         out = StringIO()

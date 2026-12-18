@@ -382,6 +382,7 @@ class BookingViewSet(viewsets.ModelViewSet):
 
     def perform_create(self, serializer):
         recurrence = serializer.validated_data.pop('recurrence', None)
+        force = serializer.validated_data.pop('force', False)
         with transaction.atomic():
             if recurrence:
                 start_time = serializer.validated_data['start_time']
@@ -402,7 +403,16 @@ class BookingViewSet(viewsets.ModelViewSet):
                 )
                 if blocked:
                     raise SpecialistUnavailableError(blocked, code='specialist_unavailable')
+                from .api_exceptions import BookingConflict
+                from .booking_service import lock_slot, series_conflicts
+                data = serializer.validated_data
+                lock_slot(specialist_id=data['specialist'].pk, cabinet_id=data['cabinet'].pk)
+                found = series_conflicts(occurrences, data['service_variant'], data['specialist'], data['cabinet'])
+                if found and not force:
+                    raise BookingConflict(found)
                 series.save()
+                if len(occurrences) > 200:
+                    raise serializers_validation_error('Слишком длинная серия: не больше 200 повторений.')
                 created = []
                 for index, start_dt in enumerate(occurrences, start=1):
                     booking = Booking.objects.create(
@@ -423,12 +433,15 @@ class BookingViewSet(viewsets.ModelViewSet):
                         booking=booking,
                         action='series_created',
                         user=self.request.user,
-                        message=f'Создано бронирование в серии ({index} из {len(created)})',
+                        message=f'Создано бронирование в серии ({index} из {len(occurrences)})',
                         request=self.request,
                     )
                 # Сохраняем первый в serializer.instance для ответа
                 serializer.instance = created[0]
             else:
+                from .booking_service import lock_slot
+                lock_slot(specialist_id=serializer.validated_data['specialist'].pk,
+                          cabinet_id=serializer.validated_data['cabinet'].pk)
                 booking = serializer.save(created_by=self.request.user)
                 log_booking_action(
                     booking=booking,
@@ -440,6 +453,7 @@ class BookingViewSet(viewsets.ModelViewSet):
 
     def perform_update(self, serializer):
         serializer.validated_data.pop('recurrence', None)
+        serializer.validated_data.pop('force', None)
         old = Booking.objects.get(pk=serializer.instance.pk)
         booking = serializer.save()
         old_values, new_values = get_booking_changes(old, booking)
@@ -454,14 +468,12 @@ class BookingViewSet(viewsets.ModelViewSet):
         )
 
     def perform_destroy(self, instance):
-        log_booking_action(
-            booking=instance,
-            action='deleted',
-            user=self.request.user,
-            message='Удалено бронирование через API',
-            request=self.request,
-        )
-        instance.delete()
+        """DELETE /bookings/{id}/?scope=series&reason=... — с корзиной, автором и причиной."""
+        from .booking_service import delete_booking
+
+        params = {**self.request.query_params.dict(), **(self.request.data if isinstance(self.request.data, dict) else {})}
+        delete_booking(instance, user=self.request.user, reason=params.get('reason', ''),
+                       scope=params.get('scope', 'single'), request=self.request)
 
     @action(detail=True, methods=['post'], url_path='duplicate')
     def duplicate(self, request, pk=None):
@@ -477,13 +489,14 @@ class BookingViewSet(viewsets.ModelViewSet):
         if timezone.is_naive(target_start):
             target_start = timezone.make_aware(target_start)
 
-        conflicts = check_booking_conflicts(
-            start_time=target_start,
-            service_variant=original.service_variant,
-            specialist=original.specialist,
-            cabinet=original.cabinet,
-        )
+        from .api_exceptions import BookingConflict
+        from .booking_service import conflicts_text, slot_conflicts
+        force = str(request.data.get('force', '')).lower() in ('1', 'true', 'yes')
+        found = slot_conflicts(target_start, original.service_variant, original.specialist, original.cabinet)
+        if found and not force:
+            raise BookingConflict(found)
         duplicated = Booking.objects.create(
+            guest=original.guest,
             guest_name=original.guest_name,
             guest_room_number=original.guest_room_number,
             comment=original.comment,
@@ -492,7 +505,7 @@ class BookingViewSet(viewsets.ModelViewSet):
             cabinet=original.cabinet,
             start_time=target_start,
             created_by=request.user,
-            status=original.status,
+            status='confirmed',
         )
         log_booking_action(
             booking=duplicated,
@@ -503,8 +516,8 @@ class BookingViewSet(viewsets.ModelViewSet):
         )
         data = BookingSerializer(duplicated).data
         response = {'success': True, 'booking': data}
-        if conflicts:
-            response['warning'] = format_conflict_message(conflicts)
+        if found:
+            response['warning'] = conflicts_text(found)
         return Response(response, status=status.HTTP_201_CREATED)
 
     @action(detail=False, methods=['post'], url_path='check-conflicts')
@@ -864,7 +877,7 @@ class CalendarFeedAPIView(APIView):
 
         is_admin = is_admin_user(request.user)
         bookings = Booking.objects.filter(
-            start_time__range=[start_date, end_date]
+            start_time__lt=end_date, end_time__gt=start_date
         ).select_related('service_variant', 'specialist', 'cabinet')
         if not is_admin:
             bookings = bookings.filter(specialist__user=request.user)

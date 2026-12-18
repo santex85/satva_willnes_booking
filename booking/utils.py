@@ -42,7 +42,8 @@ def find_available_slots(date: datetime.date, service_variant: ServiceVariant) -
     service = service_variant.service
     required_cabinet_types = service.required_cabinet_types.all()
     
-    valid_specialists = SpecialistProfile.objects.filter(services_can_perform=service)
+    # Уволенных (неактивных) пользователей не предлагаем.
+    valid_specialists = SpecialistProfile.objects.filter(services_can_perform=service, user__is_active=True)
     valid_cabinets = Cabinet.objects.filter(
         cabinet_type__in=required_cabinet_types, 
         is_active=True
@@ -62,31 +63,26 @@ def find_available_slots(date: datetime.date, service_variant: ServiceVariant) -
     ):
         exceptions_by_specialist.setdefault(exc.specialist_id, []).append(exc)
     
-    # 4. Получаем ВСЕ бронирования на этот день (для проверки конфликтов)
+    # 4. Занятость на этот день: все НЕотменённые брони, пересекающие день (в т.ч. начатые накануне),
+    #    и закрытия кабинетов — загружаем один раз и проверяем в памяти (без запросов в цикле).
     day_start = timezone.make_aware(datetime.datetime.combine(date, datetime.time.min))
     day_end = timezone.make_aware(datetime.datetime.combine(date, datetime.time.max))
-    
-    existing_bookings = Booking.objects.filter(
-        start_time__range=(day_start, day_end),
-        status='confirmed'
-    ).select_related('specialist', 'cabinet')
+    existing = list(
+        Booking.objects.filter(start_time__lt=day_end, end_time__gt=day_start)
+        .exclude(status__in=Booking.NON_BLOCKING_STATUSES)
+        .values_list('specialist_id', 'cabinet_id', 'start_time', 'end_time')
+    )
+    closures = list(
+        CabinetClosure.objects.filter(cabinet__in=valid_cabinets, start_time__lt=day_end, end_time__gt=day_start)
+        .values_list('cabinet_id', 'start_time', 'end_time')
+    )
+    cabinets = list(valid_cabinets)
+    now = timezone.now()
 
-    closures = CabinetClosure.objects.filter(
-        cabinet__in=valid_cabinets,
-        start_time__lt=day_end,
-        end_time__gt=day_start,
-    ).select_related('cabinet')
-    closures_by_cabinet = {}
-    for closure in closures:
-        closures_by_cabinet.setdefault(closure.cabinet_id, []).append(closure)
-    
-    # 5. Генерируем "сетку" времени (напр., с шагом 15 мин)
-    time_increment = 15  # Шаг проверки
-    available_slots = []
-    
-    # Используем словарь для группировки слотов по времени и специалисту
+    # 5. Сетка времени с шагом 15 минут внутри рабочих окон каждого специалиста.
+    time_increment = 15
     slots_dict = {}
-    
+
     work_windows = []
     for specialist in valid_specialists:
         day = get_day_availability(
@@ -100,62 +96,37 @@ def find_available_slots(date: datetime.date, service_variant: ServiceVariant) -
     for specialist, window_start, window_end in work_windows:
         slot_datetime_start = timezone.make_aware(datetime.datetime.combine(date, window_start))
         window_end_dt = timezone.make_aware(datetime.datetime.combine(date, window_end))
-        slot_datetime_end = slot_datetime_start + datetime.timedelta(minutes=total_slot_duration)
 
         # Услуга (без буфера на уборку) должна закончиться до конца рабочего окна.
         while slot_datetime_start + datetime.timedelta(minutes=duration) <= window_end_dt:
-            
-            # 6. Проверка: Свободен ли специалист?
-            is_specialist_busy = existing_bookings.filter(
-                specialist=specialist,
-                start_time__lt=slot_datetime_end,
-                end_time__gt=slot_datetime_start
-            ).exists()
-            
+            slot_datetime_end = slot_datetime_start + datetime.timedelta(minutes=total_slot_duration)
+            if slot_datetime_start < now:  # прошедшее время не предлагаем
+                slot_datetime_start += datetime.timedelta(minutes=time_increment)
+                continue
+
+            is_specialist_busy = any(
+                spec_id == specialist.id and start < slot_datetime_end and end > slot_datetime_start
+                for spec_id, _cab, start, end in existing
+            )
             if not is_specialist_busy:
-                # 7. Находим все доступные кабинеты для этого слота
-                # Находим кабинеты, занятые в этот слот КЕМ УГОДНО
-                busy_cabinets_ids = set(existing_bookings.filter(
-                    start_time__lt=slot_datetime_end,
-                    end_time__gt=slot_datetime_start
-                ).values_list('cabinet_id', flat=True))
-
-                for cabinet_id, cabinet_closures in closures_by_cabinet.items():
-                    for closure in cabinet_closures:
-                        if closure.start_time < slot_datetime_end and closure.end_time > slot_datetime_start:
-                            busy_cabinets_ids.add(cabinet_id)
-                            break
-
-                # Находим все свободные кабинеты нужного типа
-                available_cabinets = list(valid_cabinets.exclude(id__in=list(busy_cabinets_ids)))
-                
+                busy_cabinets_ids = {
+                    cab_id for _spec, cab_id, start, end in existing
+                    if start < slot_datetime_end and end > slot_datetime_start
+                }
+                busy_cabinets_ids |= {
+                    cab_id for cab_id, start, end in closures
+                    if start < slot_datetime_end and end > slot_datetime_start
+                }
+                available_cabinets = [cab for cab in cabinets if cab.id not in busy_cabinets_ids]
                 if available_cabinets:
-                    # Создаем ключ для группировки: время + специалист
-                    slot_key = (slot_datetime_start, specialist.id)
-                    
-                    # Если слот с таким временем и специалистом уже есть, объединяем кабинеты
-                    if slot_key in slots_dict:
-                        # Объединяем списки кабинетов, убирая дубликаты
-                        existing_cabinets = slots_dict[slot_key]['available_cabinets']
-                        all_cabinets = existing_cabinets + available_cabinets
-                        # Убираем дубликаты, сохраняя порядок
-                        unique_cabinets = []
-                        seen_ids = set()
-                        for cab in all_cabinets:
-                            if cab.id not in seen_ids:
-                                unique_cabinets.append(cab)
-                                seen_ids.add(cab.id)
-                        slots_dict[slot_key]['available_cabinets'] = unique_cabinets
-                    else:
-                        # Создаем новый слот
-                        slots_dict[slot_key] = {
-                            'start_time': slot_datetime_start,
-                            'specialist': specialist,
-                            'available_cabinets': available_cabinets,
-                            # Для обратной совместимости добавляем первый кабинет
-                            'cabinet': available_cabinets[0] if available_cabinets else None
-                        }
-            
+                    slots_dict[(slot_datetime_start, specialist.id)] = {
+                        'start_time': slot_datetime_start,
+                        'specialist': specialist,
+                        'available_cabinets': available_cabinets,
+                        # Для обратной совместимости — первый свободный кабинет
+                        'cabinet': available_cabinets[0],
+                    }
+
             # Двигаемся к следующему слоту
             slot_datetime_start += datetime.timedelta(minutes=time_increment)
             slot_datetime_end = slot_datetime_start + datetime.timedelta(minutes=total_slot_duration)
@@ -222,8 +193,7 @@ def check_booking_conflicts(start_time, service_variant, specialist, cabinet, ex
     overlapping_bookings = Booking.objects.filter(
         start_time__lt=end_time,
         end_time__gt=start_time,
-        status='confirmed'  # Проверяем только подтвержденные бронирования
-    ).select_related('specialist', 'cabinet')
+    ).exclude(status__in=Booking.NON_BLOCKING_STATUSES).select_related('specialist', 'cabinet')
     
     # Исключаем текущее бронирование если указано
     if exclude_booking_id:

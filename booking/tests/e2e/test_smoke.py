@@ -129,3 +129,30 @@ def test_reception_can_close_cabinet(page, live_server, login_as, admin_user, ca
     expect(modal).to_be_hidden()
     assert CabinetClosure.objects.filter(cabinet=cabinet, reason='Ремонт').exists()
     assert not errors, errors
+
+
+def test_quick_booking_conflict_needs_confirmation(page, live_server, login_as, admin_user, booking, variant,
+                                                   cabinet):
+    """Двойная запись: сначала список конфликтов, бронь создаётся только кнопкой «Всё равно создать»."""
+    login_as(admin_user)
+    page.goto(f'{live_server.url}/calendar/')
+    page.evaluate("localStorage.clear(); localStorage.setItem('calendarView', 'timeGridDay')")
+    page.reload()
+    page.locator('#calendar-next-btn').click()
+    lane = page.locator('td.fc-timegrid-slot-lane[data-time="10:00:00"]')
+    box = lane.bounding_box()
+    # Слот занят карточкой брони — кликаем у правого края, где FullCalendar оставляет свободную полосу.
+    page.mouse.click(box['x'] + box['width'] - 3, box['y'] + box['height'] / 2)
+    modal = page.locator('#quickBookingModal')
+    modal.locator('#service_variant').select_option(str(variant.pk))
+    expect(modal.locator(f'#specialist option[value="{booking.specialist_id}"]')).to_have_count(1)
+    modal.locator('#specialist').select_option(str(booking.specialist_id))
+    modal.locator('#guest_name').fill('Второй Гость')
+    modal.locator('#quickBookingForm .modal-footer button[type=submit]').click()
+
+    error = modal.locator('#quickBookingError')
+    expect(error).to_contain_text('уже записан')
+    assert Booking.objects.count() == 1
+    error.get_by_role('button', name='Всё равно создать').click()
+    expect(page.locator('#resultModal')).to_be_visible()
+    assert Booking.objects.filter(guest_name='Второй Гость').exists()

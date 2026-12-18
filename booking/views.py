@@ -36,6 +36,9 @@ from .models import (
 from .decorators import admin_required, specialist_required, staff_required
 from .utils import find_available_slots, check_booking_conflicts
 from .availability import SpecialistUnavailableError, unavailability_reason
+from .booking_service import (
+    SeriesConflictError, SeriesRuleError, conflicts_text, free_cabinet, lock_slot, series_conflicts, slot_conflicts,
+)
 from .restore_utils import restore_booking, restore_series, check_restore_conflicts
 from .signals import set_current_user, clear_thread_locals
 from .log_utils import log_booking_action, get_booking_changes
@@ -83,6 +86,21 @@ def build_series_from_payload(start_time, recurrence_payload, *, created_by=None
 def _unavailable_json(reason):
     """Ответ для жёсткого запрета записи в нерабочее время специалиста."""
     return JsonResponse({'success': False, 'error': reason, 'code': 'specialist_unavailable'}, status=400)
+
+
+def _conflict_json(conflicts, title):
+    """
+    409: бронь не сохранена из-за конфликтов. Клиент показывает список и может повторить
+    запрос с force=1 («Всё равно создать») — решение владельца: предупреждать и подтверждать.
+    """
+    return JsonResponse({
+        'success': False,
+        'code': 'booking_conflict',
+        'needs_confirmation': True,
+        'error': f'{title}:\n{conflicts_text(conflicts)}',
+        'conflicts': [c if isinstance(c, str) else f'{timezone.localtime(c[0]):%d.%m.%Y %H:%M} — ' + ' '.join(c[1])
+                      for c in conflicts],
+    }, status=409)
 
 
 def _occurrences_unavailability(occurrences, specialist, service_variant):
@@ -154,8 +172,17 @@ def handle_single_booking_update(booking, updated_booking, recurrence_enabled, u
     return 'Бронирование обновлено'
 
 
-def handle_series_booking_update(booking, updated_booking, recurrence_payload, user):
-    existing_series = booking.series
+def handle_series_booking_update(booking, updated_booking, recurrence_payload, user, *,
+                                 old_booking=None, force=False, request=None):
+    """
+    Правка с «Применить ко всей серии». Возвращает (сообщение, предупреждение|None).
+    Брони серии обновляются на месте (booking_service.update_series) — статусы оплаты,
+    индивидуальные переносы и история сохраняются.
+    """
+    from .booking_service import delete_booking, update_series
+
+    old = old_booking or Booking.objects.get(pk=booking.pk)
+    existing_series = old.series if old.series_id else None
 
     if recurrence_payload is None:
         if not existing_series:
@@ -163,105 +190,20 @@ def handle_series_booking_update(booking, updated_booking, recurrence_payload, u
             updated_booking.sequence = 1
             updated_booking.created_by = updated_booking.created_by or user
             updated_booking.save()
-            return 'Бронирование обновлено'
-
+            return 'Бронирование обновлено', None
         with transaction.atomic():
-            # Удаляем будущие бронирования серии
-            future_qs = existing_series.bookings.filter(start_time__gte=booking.start_time).exclude(pk=booking.pk)
-            removed_count = future_qs.count()
-            future_qs.delete()
-            # Отвязываем прошлые бронирования
-            existing_series.bookings.filter(start_time__lt=booking.start_time).update(series=None, sequence=1)
-            existing_series.delete()
+            future = list(existing_series.bookings.filter(start_time__gte=old.start_time).exclude(pk=old.pk))
+            for item in future:
+                delete_booking(item, user=user, reason='Повтор отключён', request=request)
+            existing_series.bookings.filter(start_time__lt=old.start_time).update(series=None, sequence=1)
             updated_booking.series = None
             updated_booking.sequence = 1
-            updated_booking.created_by = updated_booking.created_by or user
             updated_booking.save()
-        return 'Повтор отключён, серия удалена'
+            BookingSeries.objects.filter(pk=existing_series.pk).delete()
+        return f'Повтор отключён: {len(future)} будущих записей перенесены в корзину', None
 
-    # Создаем/обновляем серию
-    series = build_series_from_payload(
-        start_time=updated_booking.start_time,
-        recurrence_payload=recurrence_payload,
-        created_by=(existing_series.created_by if existing_series else user),
-        series=existing_series
-    )
-
-    if existing_series:
-        replace_qs = existing_series.bookings.filter(start_time__gte=booking.start_time).order_by('start_time')
-        exclude_ids = [item.id for item in replace_qs]
-    else:
-        replace_qs = []
-        exclude_ids = None
-
-    occurrences = series.generate_datetimes()
-    if not occurrences:
-        raise RecurrenceError('Не удалось построить повторяющиеся даты')
-
-    series_block = _occurrences_unavailability(occurrences, updated_booking.specialist, updated_booking.service_variant)
-    if series_block:
-        raise RecurrenceError(series_block)
-
-    conflicts = detect_occurrence_conflicts(
-        occurrences,
-        service_variant=updated_booking.service_variant,
-        specialist=updated_booking.specialist,
-        cabinet=updated_booking.cabinet,
-        exclude_ids=exclude_ids
-    )
-    # Сохраняем информацию о конфликтах для предупреждения, но не блокируем
-    conflict_warning = None
-    if conflicts:
-        messages_list = []
-        for index, start_dt, conflict_data in conflicts[:3]:
-            local_dt = timezone.localtime(start_dt)
-            conflict_text = format_conflict_message(conflict_data)
-            messages_list.append(
-                f"{local_dt.strftime('%d.%m.%Y %H:%M')} ({conflict_text})"
-            )
-        if len(conflicts) > 3:
-            messages_list.append('и другие конфликты…')
-        conflict_warning = 'Конфликты при обновлении серии: ' + '; '.join(messages_list)
-
-    with transaction.atomic():
-        series.created_by = series.created_by or user
-        series.save()
-
-        # Отвязываем прошлые бронирования, которые не должны входить в обновленную серию
-        if existing_series:
-            existing_series.bookings.filter(start_time__lt=booking.start_time).update(series=None, sequence=1)
-            existing_series.bookings.filter(start_time__gte=booking.start_time).exclude(pk=booking.pk).delete()
-
-        # Обновляем текущее бронирование как первый элемент серии
-        updated_booking.series = series
-        updated_booking.sequence = 1
-        updated_booking.start_time = occurrences[0]
-        updated_booking.created_by = updated_booking.created_by or user
-        updated_booking.save()
-
-        # Создаем остальные бронирования серии
-        for sequence, start_dt in enumerate(occurrences[1:], start=2):
-            Booking.objects.create(
-                guest_name=updated_booking.guest_name,
-                guest_room_number=updated_booking.guest_room_number,
-                comment=updated_booking.comment,
-                service_variant=updated_booking.service_variant,
-                specialist=updated_booking.specialist,
-                cabinet=updated_booking.cabinet,
-                start_time=start_dt,
-                created_by=user,
-                status=updated_booking.status,
-                series=series,
-                sequence=sequence
-            )
-
-    result_message = f'Обновлено бронирование и серия ({len(occurrences)} записей)' if existing_series else f'Создана серия бронирований ({len(occurrences)} записей)'
-    
-    # Добавляем предупреждение о конфликтах если есть
-    if conflict_warning:
-        result_message += f'. Внимание: {conflict_warning}'
-    
-    return result_message
+    return update_series(old=old, new=updated_booking, recurrence_payload=recurrence_payload, user=user,
+                         force=force, request=request, build_series=build_series_from_payload)
 
 
 @login_required
@@ -468,8 +410,9 @@ def calendar_feed_view(request):
         logger.error(f"Invalid date format in calendar_feed_view: {e}")
         return JsonResponse({'error': 'Invalid date format'}, status=400)
     
+    # Пересечение с окном (а не только начало в окне): бронь, начатая до окна, тоже видна.
     bookings = Booking.objects.filter(
-        start_time__range=[start_date, end_date]
+        start_time__lt=end_date, end_time__gt=start_date
     ).select_related('service_variant', 'specialist', 'cabinet').order_by('start_time')
     
     # Получаем все уникальные кабинеты для генерации цветов
@@ -870,9 +813,15 @@ def select_slot_view(request):
     if not service_variant_id or not date_str:
         return redirect('select_service')
     
+    if not str(service_variant_id).isdigit():
+        return redirect('select_service')
     service_variant = get_object_or_404(ServiceVariant, id=service_variant_id)
-    date = datetime.datetime.strptime(date_str, '%Y-%m-%d').date()
-    
+    try:
+        date = datetime.datetime.strptime(date_str, '%Y-%m-%d').date()
+    except ValueError:
+        messages.error(request, 'Неверная дата')
+        return redirect('select_service')
+
     # Используем функцию поиска слотов из utils.py
     available_slots = find_available_slots(date, service_variant)
     
@@ -895,117 +844,84 @@ def select_slot_view(request):
         'grouped_slots': grouped_slots,  # Новая структура для группировки
         'form_data': request.GET,
         'service_variant': service_variant,
-        'date': date
+        'date': date,
+        # Данные гостя из неудачной попытки — чтобы не вводить заново.
+        'draft': request.session.pop(WIZARD_DRAFT_KEY, {}),
     }
     return render(request, 'booking/select_slot.html', context)
+
+
+WIZARD_DRAFT_KEY = 'booking_wizard_draft'
 
 
 @admin_required
 @require_POST
 def create_booking_view(request):
     """
-    Шаг 3: Создание бронирования.
+    Шаг 3: создание бронирования. Любая ошибка возвращает на шаг выбора слота
+    (та же услуга и дата) с сохранёнными гостем, комнатой и комментарием.
     """
+    draft = {
+        'guest_name': ' '.join((request.POST.get('guest_name') or '').split()),
+        'guest_room_number': (request.POST.get('guest_room_number') or '').strip(),
+        'comment': (request.POST.get('comment') or '').strip(),
+    }
+    service_variant_id = request.POST.get('service_variant') or ''
+
+    def back(message):
+        request.session[WIZARD_DRAFT_KEY] = draft
+        messages.error(request, message)
+        selected = (request.POST.get('selected_slot') or '').split('|')[0]
+        date_part = selected[:10] if len(selected) >= 10 else ''
+        if service_variant_id.isdigit() and date_part:
+            return redirect(f"{reverse('select_slot')}?service_variant={service_variant_id}&date={date_part}")
+        return redirect('select_service')
+
+    if len(draft['guest_name']) < 2:
+        return back('Укажите имя гостя (минимум 2 символа).')
+    if len(draft['guest_name']) > 200:
+        return back('Имя гостя слишком длинное (максимум 200 символов).')
+    if len(draft['guest_room_number']) > 20:
+        return back('Номер комнаты слишком длинный (максимум 20 символов).')
+
     try:
-        selected_slot = request.POST.get('selected_slot')
-        if not selected_slot:
-            messages.error(request, 'Слот не выбран')
-            return redirect('select_service')
-        
-        slot_data = selected_slot.split('|')
-        if len(slot_data) < 2:
-            raise ValueError("Invalid slot format")
-        
-        start_time = timezone.datetime.fromisoformat(slot_data[0])
+        parts = (request.POST.get('selected_slot') or '').split('|')
+        start_time = timezone.datetime.fromisoformat(parts[0])
         if timezone.is_naive(start_time):
             start_time = timezone.make_aware(start_time)
-        
-        specialist_id = int(slot_data[1])
-        
-        # Кабинет может быть в slot_data[2] или отсутствовать (для обратной совместимости)
-        if len(slot_data) >= 3:
-            cabinet_id = int(slot_data[2])
-        else:
-            # Если кабинет не указан, используем первый доступный из слота
-            # Это для обратной совместимости со старым форматом
-            service_variant_id = int(request.POST.get('service_variant'))
-            service_variant = get_object_or_404(ServiceVariant, id=service_variant_id)
-            date = start_time.date()
-            available_slots = find_available_slots(date, service_variant)
-            
-            # Ищем слот с соответствующим временем и специалистом
-            suitable_slot = None
-            for slot in available_slots:
-                if (slot['specialist'].id == specialist_id and 
-                    slot['start_time'] == start_time):
-                    suitable_slot = slot
-                    break
-            
-            if not suitable_slot:
-                raise ValueError("Slot not found")
-            
-            # Используем первый доступный кабинет
-            if suitable_slot.get('available_cabinets'):
-                cabinet_id = suitable_slot['available_cabinets'][0].id
-            elif suitable_slot.get('cabinet'):
-                cabinet_id = suitable_slot['cabinet'].id
-            else:
-                raise ValueError("No available cabinet")
-        
-        service_variant_id = int(request.POST.get('service_variant'))
-        service_variant = get_object_or_404(ServiceVariant, id=service_variant_id)
-        specialist = get_object_or_404(SpecialistProfile, id=specialist_id)
-        cabinet = get_object_or_404(Cabinet, id=cabinet_id)
-        
-        # Валидация: проверяем что кабинет подходит для услуги
-        service = service_variant.service
-        required_cabinet_types = service.required_cabinet_types.all()
-        if cabinet.cabinet_type not in required_cabinet_types:
-            messages.error(request, 'Выбранный кабинет не подходит для данной услуги')
-            return redirect('select_service')
-        
-        # Валидация: проверяем что кабинет свободен в выбранное время
-        date = start_time.date()
-        available_slots = find_available_slots(date, service_variant)
-        
-        # Ищем слот с соответствующим временем и специалистом
-        suitable_slot = None
-        for slot in available_slots:
-            if (slot['specialist'].id == specialist_id and 
-                slot['start_time'] == start_time):
-                suitable_slot = slot
-                break
-        
-        if not suitable_slot:
-            messages.error(request, 'Выбранный слот недоступен')
-            return redirect('select_service')
-        
-        # Проверяем что выбранный кабинет есть в списке доступных
-        available_cabinets = suitable_slot.get('available_cabinets', [])
-        if available_cabinets:
-            cabinet_ids = [cab.id for cab in available_cabinets]
-            if cabinet_id not in cabinet_ids:
-                messages.error(request, 'Выбранный кабинет недоступен для данного времени')
-                return redirect('select_service')
-        elif suitable_slot.get('cabinet') and suitable_slot['cabinet'].id != cabinet_id:
-            # Для обратной совместимости со старым форматом
-            messages.error(request, 'Выбранный кабинет недоступен для данного времени')
-            return redirect('select_service')
-        
-        # Создаем бронирование
-        booking = Booking.objects.create(
-            guest_name=request.POST.get('guest_name'),
-            guest_room_number=request.POST.get('guest_room_number'),
-            comment=(request.POST.get('comment') or '').strip(),
-            service_variant_id=service_variant_id,
-            specialist_id=specialist_id,
-            cabinet_id=cabinet_id,
-            start_time=start_time,
-            created_by=request.user,
-            status='confirmed'
-        )
-        
-        # Логируем создание
+        specialist_id = int(parts[1])
+        cabinet_id = int(parts[2]) if len(parts) >= 3 and parts[2] else None
+        service_variant = ServiceVariant.objects.select_related('service').get(id=int(service_variant_id))
+        specialist = SpecialistProfile.objects.get(id=specialist_id)
+    except (ValueError, IndexError, TypeError, ServiceVariant.DoesNotExist, SpecialistProfile.DoesNotExist):
+        return back('Выберите время и специалиста.')
+
+    with transaction.atomic():
+        lock_slot(specialist_id=specialist_id, cabinet_id=cabinet_id)
+        # Повторная проверка под блокировкой: две одновременные отправки не создадут две брони.
+        slot = next((item for item in find_available_slots(timezone.localtime(start_time).date(), service_variant)
+                     if item['specialist'].id == specialist_id and item['start_time'] == start_time), None)
+        if slot is None:
+            return back('Это время уже занято или недоступно — выберите другой слот.')
+        free_ids = [cab.id for cab in slot.get('available_cabinets', [])]
+        if cabinet_id is None:
+            cabinet_id = free_ids[0] if free_ids else None
+        if cabinet_id not in free_ids:
+            return back('Выбранный кабинет занят в это время — выберите другой.')
+        try:
+            booking = Booking.objects.create(
+                guest_name=draft['guest_name'],
+                guest_room_number=draft['guest_room_number'],
+                comment=draft['comment'],
+                service_variant=service_variant,
+                specialist=specialist,
+                cabinet_id=cabinet_id,
+                start_time=start_time,
+                created_by=request.user,
+                status='confirmed'
+            )
+        except SpecialistUnavailableError as error:
+            return back(error.message)
         log_booking_action(
             booking=booking,
             action='created',
@@ -1013,14 +929,10 @@ def create_booking_view(request):
             message=f'Создано бронирование для гостя {booking.guest_name}',
             request=request
         )
-        
-        messages.success(request, 'Бронирование успешно создано')
-        return redirect('calendar')
-        
-    except (ValueError, IndexError, TypeError) as e:
-        logger.error(f"Error creating booking: {e}", exc_info=True)
-        messages.error(request, 'Ошибка при создании бронирования')
-        return redirect('select_service')
+
+    request.session.pop(WIZARD_DRAFT_KEY, None)
+    messages.success(request, 'Бронирование успешно создано')
+    return redirect('calendar')
 
 
 # Booking detail view
@@ -1078,12 +990,17 @@ def booking_detail_view(request, pk):
                 old_booking = Booking.objects.get(pk=booking.pk)
                 
                 if apply_scope == 'series':
-                    message_text = handle_series_booking_update(
+                    message_text, series_warning = handle_series_booking_update(
                         booking=booking,
                         updated_booking=updated_booking,
                         recurrence_payload=recurrence_payload,
-                        user=request.user
+                        user=request.user,
+                        old_booking=old_booking,
+                        force=bool(form.cleaned_data.get('confirm_conflicts')),
+                        request=request,
                     )
+                    if series_warning:
+                        conflicts_warning = series_warning
                     action = 'series_updated'
                 else:
                     message_text = handle_single_booking_update(
@@ -1148,8 +1065,16 @@ def booking_detail_view(request, pk):
                 
                 return redirect('calendar')
 
-            except RecurrenceError as recur_error:
-                error_message = str(recur_error)
+            except SeriesConflictError as conflict_error:
+                form.add_error(None, 'Конфликты в датах серии:\n' + str(conflict_error))
+                form.show_conflict_confirm = True
+                if ajax_request:
+                    context['form'] = form
+                    html = render_to_string('booking/partials/booking_edit_form.html', context, request=request)
+                    return JsonResponse({'success': False, 'html': html, 'code': 'booking_conflict'}, status=409)
+                messages.error(request, 'Конфликты в датах серии — подтвердите сохранение в форме.')
+            except (RecurrenceError, SeriesRuleError, SpecialistUnavailableError) as recur_error:
+                error_message = getattr(recur_error, 'message', None) or str(recur_error)
                 logger.warning(f"Recurrence error for booking {booking.id}: {error_message}")
                 if ajax_request:
                     context['form'] = form
@@ -1365,17 +1290,19 @@ def quick_create_booking_view(request):
                         }, status=400)
                     cabinet = selected_cabinet
                 else:
-                    # Если кабинет не выбран, берем первый подходящий кабинет для услуги
-                    cabinet = Cabinet.objects.filter(
+                    # Кабинет не выбран — берём первый СВОБОДНЫЙ подходящий; если свободных нет,
+                    # первый подходящий (это станет конфликтом, требующим подтверждения).
+                    cabinet = free_cabinet(final_start_time, service_variant) or Cabinet.objects.filter(
                         cabinet_type__in=required_cabinet_types,
                         is_active=True
-                    ).first()
-                    
+                    ).order_by('id').first()
+
                     if not cabinet:
                         return JsonResponse({
                             'error': 'Нет доступных кабинетов для данной услуги'
                         }, status=400)
-                
+
+                force = request.POST.get('force') == '1'
                 recurrence_payload = form.cleaned_data.get('recurrence_payload')
 
                 if not recurrence_payload:
@@ -1384,6 +1311,7 @@ def quick_create_booking_view(request):
                         return _unavailable_json(reason)
 
                 with transaction.atomic():
+                    lock_slot(specialist_id=specialist.pk, cabinet_id=cabinet.pk)
                     if recurrence_payload:
                         series = build_series_from_payload(
                             start_time=final_start_time,
@@ -1399,25 +1327,12 @@ def quick_create_booking_view(request):
                         if series_block:
                             return _unavailable_json(series_block)
 
-                        conflicts = detect_occurrence_conflicts(
-                            occurrences,
-                            service_variant=service_variant,
-                            specialist=specialist,
-                            cabinet=cabinet
-                        )
-                        # Формируем предупреждение о конфликтах, но не блокируем создание
+                        found = series_conflicts(occurrences, service_variant, specialist, cabinet)
+                        if found and not force:
+                            return _conflict_json(found, f'Конфликты в {len(found)} из {len(occurrences)} дат серии')
                         conflict_warning = None
-                        if conflicts:
-                            messages_list = []
-                            for index, start_dt, conflict_data in conflicts[:3]:
-                                local_dt = timezone.localtime(start_dt)
-                                conflict_text = format_conflict_message(conflict_data)
-                                messages_list.append(
-                                    f"{local_dt.strftime('%d.%m.%Y %H:%M')} ({conflict_text})"
-                                )
-                            if len(conflicts) > 3:
-                                messages_list.append('и другие конфликты…')
-                            conflict_warning = 'Конфликты при создании серии: ' + '; '.join(messages_list)
+                        if found:
+                            conflict_warning = 'Создано несмотря на конфликты:\n' + conflicts_text(found)
 
                         series.save()
                         created_bookings = []
@@ -1441,12 +1356,12 @@ def quick_create_booking_view(request):
                         logger.info(f"Created booking series #{series.id} with {created_count} items by {request.user.username}")
                         
                         # Логируем создание серии
-                        for booking in created_bookings:
+                        for position, booking in enumerate(created_bookings, start=1):
                             log_booking_action(
                                 booking=booking,
                                 action='series_created',
                                 user=request.user,
-                                message=f'Создано бронирование в серии ({index} из {created_count})',
+                                message=f'Создано бронирование в серии ({position} из {created_count})',
                                 request=request
                             )
                         
@@ -1461,6 +1376,9 @@ def quick_create_booking_view(request):
                             response_data['warning'] = conflict_warning
                         return JsonResponse(response_data)
                     else:
+                        found = slot_conflicts(final_start_time, service_variant, specialist, cabinet)
+                        if found and not force:
+                            return _conflict_json(found, 'Есть конфликты')
                         booking = Booking.objects.create(
                             guest_name=guest_name,
                             guest_room_number=guest_room_number,
@@ -1551,30 +1469,21 @@ def duplicate_booking_view(request):
     if reason:
         return _unavailable_json(reason)
 
-    conflicts = check_booking_conflicts(
-        start_time=target_start,
-        service_variant=original_booking.service_variant,
-        specialist=original_booking.specialist,
-        cabinet=original_booking.cabinet
-    )
-
-    # Формируем предупреждение о конфликтах, но не блокируем копирование
+    force = request.POST.get('force') == '1'
     conflict_warning = None
-    if conflicts:
-        conflict_messages = []
-        if conflicts.get('specialist_busy'):
-            conflict_messages.append('Специалист занят в это время')
-        if conflicts.get('cabinet_busy'):
-            conflict_messages.append('Кабинет занят в это время')
-        if conflicts.get('specialist_not_available'):
-            conflict_messages.append('Специалист не работает в это время')
-        if conflicts.get('cabinet_not_available'):
-            conflict_messages.append('Кабинет недоступен в это время')
-        conflict_warning = '; '.join(conflict_messages) if conflict_messages else 'Выбранное время имеет конфликты'
 
     try:
         with transaction.atomic():
+            lock_slot(specialist_id=original_booking.specialist_id, cabinet_id=original_booking.cabinet_id)
+            found = slot_conflicts(target_start, original_booking.service_variant,
+                                   original_booking.specialist, original_booking.cabinet)
+            if found and not force:
+                return _conflict_json(found, 'Копия не создана — есть конфликты')
+            if found:
+                conflict_warning = 'Скопировано несмотря на конфликты:\n' + conflicts_text(found)
+            # Копия — новая запись: статус «Подтверждено» (не «Оплачено»/«Выполнено» оригинала).
             duplicated_booking = Booking.objects.create(
+                guest=original_booking.guest,
                 guest_name=original_booking.guest_name,
                 guest_room_number=original_booking.guest_room_number,
                 comment=original_booking.comment,
@@ -1583,7 +1492,7 @@ def duplicate_booking_view(request):
                 cabinet=original_booking.cabinet,
                 start_time=target_start,
                 created_by=request.user,
-                status=original_booking.status
+                status='confirmed'
             )
             
             # Логируем копирование
@@ -1676,35 +1585,21 @@ def update_booking_time_view(request):
         if reason:
             return _unavailable_json(reason)
 
-        # Проверяем конфликты для предупреждения (не блокируем обновление)
-        conflicts = check_booking_conflicts(
-            start_time=new_start_time,
-            service_variant=booking.service_variant,
-            specialist=booking.specialist,
-            cabinet=booking.cabinet,
-            exclude_booking_id=booking.id
-        )
-        
-        # Формируем предупреждение о конфликтах
+        force = request.POST.get('force') == '1'
         conflict_warning = None
-        if conflicts:
-            conflict_messages = []
-            if conflicts.get('specialist_busy'):
-                conflict_messages.append('Специалист занят в это время')
-            if conflicts.get('cabinet_busy'):
-                conflict_messages.append('Кабинет занят в это время')
-            if conflicts.get('specialist_not_available'):
-                conflict_messages.append('Специалист не работает в это время')
-            if conflicts.get('cabinet_not_available'):
-                conflict_messages.append('Кабинет недоступен в это время')
-            conflict_warning = '; '.join(conflict_messages) if conflict_messages else 'Выбранное время имеет конфликты'
-        
         # Сохраняем старое время для логирования
         old_start_time = booking.start_time
         
-        # Обновляем бронирование (даже при конфликтах)
-        booking.start_time = new_start_time
-        booking.save()
+        with transaction.atomic():
+            lock_slot(specialist_id=booking.specialist_id, cabinet_id=booking.cabinet_id)
+            found = slot_conflicts(new_start_time, booking.service_variant, booking.specialist, booking.cabinet,
+                                   exclude_ids=[booking.pk])
+            if found and not force:
+                return _conflict_json(found, 'Время не изменено — есть конфликты')
+            if found:
+                conflict_warning = 'Перенесено несмотря на конфликты:\n' + conflicts_text(found)
+            booking.start_time = new_start_time
+            booking.save()
         
         # Логируем изменение времени
         log_booking_action(
@@ -1760,69 +1655,22 @@ class BookingDeleteView(DeleteView):
             context['series_count'] = 0
         return context
 
-    def delete(self, request, *args, **kwargs):
-        self.object = self.get_object()
+    def form_valid(self, form):
+        """
+        Django 4+ вызывает form_valid() (а не delete()) для POST — раньше логика удаления
+        в delete() не выполнялась: терялись серия, автор и причина.
+        """
+        from .booking_service import delete_booking
+
         booking = self.object
-        scope = request.POST.get('scope', 'single')
-        deletion_reason = request.POST.get('deletion_reason', '')
-        booking = self.object
-        series = booking.series
-        success_url = self.get_success_url()
-
-        # Устанавливаем пользователя и причину удаления для сигнала
-        set_current_user(
-            user=request.user,
-            deletion_reason=deletion_reason,
-            deletion_scope=scope
-        )
-
-        try:
-            if scope == 'series' and series:
-                with transaction.atomic():
-                    count = series.bookings.count()
-                    # Логируем удаление каждого бронирования в серии
-                    for b in series.bookings.all():
-                        log_booking_action(
-                            booking=b,
-                            action='deleted',
-                            user=request.user,
-                            message=f'Удалено из серии (удалена вся серия из {count} бронирований)',
-                            request=request
-                        )
-                    # Удаляем все бронирования серии (сигнал сработает для каждого)
-                    series.bookings.all().delete()
-                    series.delete()
-                messages.success(request, f'Удалена серия из {count} бронирований')
-                return redirect(success_url)
-
-            with transaction.atomic():
-                series_to_update = booking.series
-                # Логируем удаление
-                log_booking_action(
-                    booking=booking,
-                    action='deleted',
-                    user=request.user,
-                    message=f'Бронирование удалено' + (f'. Причина: {deletion_reason}' if deletion_reason else ''),
-                    request=request
-                )
-                # Удаляем бронирование (сигнал pre_delete сработает автоматически)
-                booking.delete()
-                messages.success(request, 'Бронирование удалено')
-
-                if series_to_update:
-                    remaining = series_to_update.bookings.order_by('start_time')
-                    if not remaining.exists():
-                        series_to_update.delete()
-                    else:
-                        for index, item in enumerate(remaining, start=1):
-                            if item.sequence != index:
-                                item.sequence = index
-                                item.save(update_fields=['sequence'])
-        finally:
-            # Очищаем thread-local storage
-            clear_thread_locals()
-
-        return redirect(success_url)
+        scope = self.request.POST.get('scope', 'single')
+        reason = self.request.POST.get('deletion_reason', '')
+        count = delete_booking(booking, user=self.request.user, reason=reason, scope=scope, request=self.request)
+        if count > 1:
+            messages.success(self.request, f'Удалена серия из {count} бронирований')
+        else:
+            messages.success(self.request, 'Бронирование удалено')
+        return redirect(self.get_success_url())
 
 
 # Manage schedules view
@@ -2658,10 +2506,11 @@ def restore_booking_view(request, pk):
     
     scope = request.POST.get('scope', 'single')
     
+    force = request.POST.get('force') == '1'
     if scope == 'series' and deleted_booking.series_id:
-        success, bookings, message = restore_series(deleted_booking.id, request.user)
+        success, bookings, message = restore_series(deleted_booking.id, request.user, force=force)
     else:
-        success, booking, message = restore_booking(deleted_booking.id, request.user)
+        success, booking, message = restore_booking(deleted_booking.id, request.user, force=force)
         bookings = [booking] if booking else []
     
     if success:

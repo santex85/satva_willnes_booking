@@ -381,6 +381,31 @@
         }
     }
 
+    /**
+     * POST с подтверждением конфликтов: сервер отвечает 409 needs_confirmation со списком
+     * конфликтов — спрашиваем пользователя и при согласии повторяем запрос с force=1.
+     * Возвращает {ok, data} или {cancelled: true}.
+     */
+    function postWithConflictConfirm(url, formData, question) {
+        const send = () => fetch(url, {
+            method: 'POST',
+            headers: {'X-CSRFToken': csrftoken, 'X-Requested-With': 'XMLHttpRequest'},
+            body: formData
+        }).then((response) => response.json()
+            .catch(() => ({error: 'Сессия истекла или страница устарела. Обновите страницу и войдите снова.'}))
+            .then((data) => ({ok: response.ok, status: response.status, data})));
+        return send().then((result) => {
+            if (result.status === 409 && result.data && result.data.needs_confirmation) {
+                if (!window.confirm(`${result.data.error}\n\n${question}`)) {
+                    return {cancelled: true};
+                }
+                formData.set('force', '1');
+                return send();
+            }
+            return result;
+        });
+    }
+
     function duplicateCopiedBooking(targetDate) {
         if (!copyShortcutsEnabled) {
             return;
@@ -393,24 +418,24 @@
             return;
         }
 
+        const whenText = targetDate.toLocaleString('ru-RU', {day: '2-digit', month: '2-digit', hour: '2-digit', minute: '2-digit'});
+        if (!window.confirm(`Вставить копию «${copiedBookingBuffer.title}» на ${whenText}?`)) {
+            return;
+        }
         const formData = new FormData();
         formData.append('booking_id', copiedBookingBuffer.bookingId);
         formData.append('start_datetime', formatDateForInput(targetDate));
 
-        fetch(duplicateBookingUrl, {
-            method: 'POST',
-            headers: {
-                'X-CSRFToken': csrftoken
-            },
-            body: formData
-        })
-            .then((response) => response.json().then((data) => ({ ok: response.ok, data })))
-            .then(({ ok, data }) => {
+        postWithConflictConfirm(duplicateBookingUrl, formData, 'Всё равно создать копию?')
+            .then((result) => {
+                if (result.cancelled) {
+                    return;
+                }
+                const {ok, data} = result;
                 if (ok && data.success) {
-                    // Показываем предупреждение если есть конфликты
                     let message = data.message || 'Бронирование скопировано';
                     if (data.warning) {
-                        message += `\n\n⚠️ Внимание: ${data.warning}`;
+                        message += `\n\n⚠️ ${data.warning}`;
                         showResultModal('Готово с предупреждением', message, true);
                     } else {
                         showResultModal('Готово', message, true);
@@ -1544,39 +1569,31 @@
         formData.append('booking_id', bookingId);
         formData.append('start_datetime', startDatetime);
 
-        fetch('/booking/update-time/', {
-            method: 'POST',
-            body: formData,
-            headers: {
-                'X-CSRFToken': csrftoken
-            }
-        })
-        .then(response => response.json())
-        .then(data => {
-            if (!data.success) {
-                // Показываем ошибку
-                showResultModal('Ошибка', data.error, false);
-                // Откатываем изменение
+        postWithConflictConfirm('/booking/update-time/', formData, 'Всё равно перенести?')
+        .then((result) => {
+            if (result.cancelled) {
                 revert();
-                // Обновляем календарь
+                return;
+            }
+            const data = result.data || {};
+            if (!data.success) {
+                showResultModal('Ошибка', data.error || 'Не удалось изменить время', false);
+                revert();
                 calendar.refetchEvents();
+                return;
+            }
+            let message = data.message || 'Время бронирования изменено';
+            if (data.warning) {
+                message += `\n\n⚠️ ${data.warning}`;
+                showResultModal('Успех с предупреждением', message, true);
             } else {
-                // Показываем успех с предупреждением если есть конфликты
-                let message = data.message || 'Время бронирования изменено';
-                if (data.warning) {
-                    message += `\n\n⚠️ Внимание: ${data.warning}`;
-                    showResultModal('Успех с предупреждением', message, true);
-                } else {
-                    showResultModal('Успех', message, true);
-                }
+                showResultModal('Успех', message, true);
             }
         })
         .catch(error => {
             console.error('Error updating booking time:', error);
             showResultModal('Ошибка', 'Произошла ошибка при изменении времени', false);
-            // Откатываем изменение
             revert();
-            // Обновляем календарь
             calendar.refetchEvents();
         });
     }
@@ -1778,12 +1795,28 @@
             submitButton.innerHTML = '<i class="bi bi-check-circle"></i> Создать';
 
             const quickError = document.getElementById('quickBookingError');
+            const forceInput = document.getElementById('quick_force');
             if (!data.success) {
                 // Ошибка: форма остаётся открытой с введёнными данными, причина — внутри формы.
                 if (quickError) {
                     quickError.textContent = data.error || 'Не удалось создать бронирование';
+                    quickError.style.whiteSpace = 'pre-line';
+                    if (data.needs_confirmation && forceInput) {
+                        const confirmBtn = document.createElement('button');
+                        confirmBtn.type = 'button';
+                        confirmBtn.className = 'btn btn-sm btn-warning d-block mt-2';
+                        confirmBtn.textContent = 'Всё равно создать';
+                        confirmBtn.addEventListener('click', () => {
+                            forceInput.value = '1';
+                            quickBookingFormEl.requestSubmit();
+                        });
+                        quickError.appendChild(confirmBtn);
+                    }
                     quickError.classList.remove('d-none');
                     quickError.scrollIntoView({block: 'nearest'});
+                }
+                if (forceInput) {
+                    forceInput.value = '';
                 }
                 return;
             }

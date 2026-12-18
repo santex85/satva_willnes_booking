@@ -209,6 +209,8 @@ EMAIL_HOST_USER = os.environ.get('EMAIL_HOST_USER', '')
 EMAIL_HOST_PASSWORD = os.environ.get('EMAIL_HOST_PASSWORD', '')
 DEFAULT_FROM_EMAIL = os.environ.get('DEFAULT_FROM_EMAIL', EMAIL_HOST_USER)
 SERVER_EMAIL = DEFAULT_FROM_EMAIL
+# Зависший SMTP не должен держать запрос: не дольше 10 секунд на письмо.
+EMAIL_TIMEOUT = 10
 
 # Для разработки - можно использовать консольный backend для тестирования
 # EMAIL_BACKEND = 'django.core.mail.backends.console.EmailBackend'

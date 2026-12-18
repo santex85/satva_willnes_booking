@@ -2,7 +2,10 @@
 # Общие функции для scripts/*.sh. Подключать: source "$(dirname "$0")/lib.sh"
 set -euo pipefail
 
-PROJECT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
+# SCRIPT_DIR — где лежат сами скрипты (при откате это временная копия: в старой версии кода
+# новых скриптов нет). SATVA_PROJECT_DIR задаёт каталог проекта для такой копии.
+SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+PROJECT_DIR="${SATVA_PROJECT_DIR:-$(cd "$SCRIPT_DIR/.." && pwd)}"
 BACKUP_DIR="${BACKUP_DIR:-$PROJECT_DIR/backups}"
 STATE_DIR="$PROJECT_DIR/.deploy"
 IMAGE="satva_willnes_booking-web"
@@ -29,8 +32,23 @@ require_db_up() {
 }
 
 # Проверка приложения изнутри контейнера web: /healthz (БД доступна, миграции применены).
+# В версиях до появления /healthz (откат на них) — страница входа должна отвечать 200.
 healthz() {
-    compose exec -T web python -c "import json,sys,urllib.request;r=urllib.request.urlopen(urllib.request.Request('http://127.0.0.1:8000/healthz',headers={'Host':'localhost'}),timeout=10);d=json.load(r);print(d);sys.exit(0 if d.get('status')=='ok' else 1)"
+    compose exec -T web python - <<'PY'
+import json, sys, urllib.error, urllib.request
+def get(path):
+    req = urllib.request.Request('http://127.0.0.1:8000' + path,
+                                 headers={'Host': 'localhost', 'X-Forwarded-Proto': 'https'})
+    return urllib.request.urlopen(req, timeout=10)
+try:
+    data = json.load(get('/healthz'))
+    print(data)
+    sys.exit(0 if data.get('status') == 'ok' else 1)
+except urllib.error.HTTPError as error:
+    if error.code != 404:
+        sys.exit(1)
+sys.exit(0 if get('/accounts/login/').status == 200 else 1)
+PY
 }
 
 wait_healthy() {
@@ -53,7 +71,11 @@ reload_nginx() {
 healthz_via_nginx() {
     service_running nginx || return 0
     command -v curl >/dev/null || { warn "curl не найден — проверка через nginx пропущена"; return 0; }
-    curl -fsk --max-time 10 "https://127.0.0.1:${NGINX_HTTPS_PORT:-443}/healthz" >/dev/null
+    local base="https://127.0.0.1:${NGINX_HTTPS_PORT:-443}" code
+    code=$(curl -sk --max-time 10 -o /dev/null -w '%{http_code}' "$base/healthz" || true)
+    [ "$code" = 200 ] && return 0
+    # Старая версия без /healthz (откат): проверяем страницу входа.
+    [ "$code" = 404 ] && curl -fsk --max-time 10 -H 'Host: localhost' "$base/accounts/login/" >/dev/null
 }
 
 wait_healthy_via_nginx() {

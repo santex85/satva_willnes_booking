@@ -262,6 +262,8 @@ class BookingSerializer(serializers.ModelSerializer):
     status_display = serializers.CharField(source='get_status_display', read_only=True)
     series_id = serializers.IntegerField(source='series.id', read_only=True, allow_null=True)
     recurrence = RecurrencePayloadSerializer(write_only=True, required=False, allow_null=True)
+    force = serializers.BooleanField(write_only=True, required=False, default=False,
+                                     help_text='Сохранить, несмотря на конфликты (иначе 409 booking_conflict)')
 
     class Meta:
         model = Booking
@@ -288,6 +290,7 @@ class BookingSerializer(serializers.ModelSerializer):
             'sequence',
             'created_by',
             'recurrence',
+            'force',
         ]
         read_only_fields = ['end_time', 'created_by', 'sequence', 'series']
 
@@ -305,6 +308,28 @@ class BookingSerializer(serializers.ModelSerializer):
                 raise serializers.ValidationError({
                     'cabinet': 'Кабинет не подходит для выбранной услуги'
                 })
+        # Конфликты одиночной брони (серии проверяются в BookingViewSet.perform_create).
+        force = attrs.get('force', False)
+        if not attrs.get('recurrence') and not force:
+            instance = self.instance
+            specialist = attrs.get('specialist') or getattr(instance, 'specialist', None)
+            start = attrs.get('start_time') or getattr(instance, 'start_time', None)
+            status_value = attrs.get('status') or getattr(instance, 'status', 'confirmed')
+            slot_changed = instance is None or any(
+                key in attrs and attrs[key] != getattr(instance, key)
+                for key in ('start_time', 'specialist', 'cabinet', 'service_variant')
+            ) or (instance is not None and instance.status == 'canceled' and status_value != 'canceled')
+            if slot_changed and status_value != 'canceled' and specialist and start and service_variant:
+                from django.utils import timezone as tz
+
+                from .api_exceptions import BookingConflict
+                from .booking_service import slot_conflicts
+                if tz.is_naive(start):
+                    start = tz.make_aware(start)
+                found = slot_conflicts(start, service_variant, specialist, cabinet,
+                                       exclude_ids=[instance.pk] if instance else [])
+                if found:
+                    raise BookingConflict(found)
         return attrs
 
 

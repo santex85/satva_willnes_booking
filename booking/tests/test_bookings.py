@@ -29,7 +29,6 @@ class TestEndTime:
         )
         assert booking.end_time == expected
 
-    @known_bug('DATA-6', 'save() пересчитывает end_time по ТЕКУЩЕМУ буферу: смена настройки сдвигает историю')
     def test_changing_buffer_does_not_shift_existing_booking(self, booking, system_settings):
         original_end = booking.end_time
         system_settings.buffer_time_minutes += 30
@@ -50,19 +49,16 @@ class TestQuickCreate:
         assert booking.cabinet == cabinet
         assert BookingLog.objects.filter(booking=booking, action='created').exists()
 
-    @known_bug('UI-2/LIVE-3', 'быстрое создание не проверяет занятость специалиста: двойная запись молча')
     def test_conflict_for_busy_specialist_is_reported(self, admin_client_, booking, variant, cabinet):
         other_cabinet = f.CabinetFactory(cabinet_type=cabinet.cabinet_type)
         response = quick_create(admin_client_, variant, booking.specialist, booking.start_time, other_cabinet)
         assert response.status_code == 409 or 'warning' in response.json()
 
-    @known_bug('STAFF-14', 'быстрое создание не проверяет, что специалист выполняет услугу')
     def test_specialist_without_service_is_rejected(self, admin_client_, variant, cabinet):
         unqualified = f.SpecialistFactory()  # без услуг
         response = quick_create(admin_client_, variant, unqualified, f.tomorrow_at(11), cabinet)
         assert response.status_code in (400, 409) or 'warning' in response.json()
 
-    @known_bug('LIVE-4', 'автовыбор кабинета берёт первый подходящий, даже если он занят')
     def test_auto_cabinet_skips_busy_cabinet(self, admin_client_, booking, variant, cabinet, other_specialist):
         free_cabinet = f.CabinetFactory(cabinet_type=cabinet.cabinet_type)
         response = quick_create(admin_client_, variant, other_specialist, booking.start_time)
@@ -74,7 +70,6 @@ class TestConflicts:
         conflicts = check_booking_conflicts(booking.start_time, variant, booking.specialist, cabinet)
         assert conflicts
 
-    @known_bug('BKG-2', 'занятость считается только по status=confirmed; «Оплачено» не блокирует слот')
     def test_paid_booking_blocks_specialist(self, booking, variant, cabinet):
         Booking.objects.filter(pk=booking.pk).update(status='paid')
         conflicts = check_booking_conflicts(booking.start_time, variant, booking.specialist, cabinet)
@@ -96,7 +91,6 @@ class TestAvailableSlots:
         slots = find_available_slots(day, variant)
         assert any(s['specialist'] == specialist for s in slots)
 
-    @known_bug('BKG-2', 'слот с бронью «Оплачено» предлагается как свободный')
     def test_paid_slot_is_not_offered(self, booking, variant):
         Booking.objects.filter(pk=booking.pk).update(status='paid')
         slots = find_available_slots(timezone.localtime(booking.start_time).date(), variant)
@@ -122,20 +116,17 @@ class TestDelete:
         assert not Booking.objects.filter(pk=booking.pk).exists()
         assert DeletedBooking.objects.filter(original_id=booking.pk).exists()
 
-    @known_bug('BKG-1', 'BookingDeleteView.delete() не вызывается в Django 5: автор удаления не сохраняется')
     def test_delete_records_author_and_reason(self, admin_client_, admin_user, booking):
         admin_client_.post(f'/booking/{booking.pk}/delete/', {'scope': 'single', 'deletion_reason': 'гость отменил'})
         archived = DeletedBooking.objects.get(original_id=booking.pk)
         assert archived.deleted_by == admin_user
         assert archived.deletion_reason == 'гость отменил'
 
-    @known_bug('BKG-1', '«удалить всю серию» удаляет только одну бронь')
     def test_delete_whole_series(self, admin_client_, booking):
         series = self._series_with_bookings(booking)
         admin_client_.post(f'/booking/{booking.pk}/delete/', {'scope': 'series'})
         assert not Booking.objects.filter(series_id=series.pk).exists()
 
-    @known_bug('DATA-2', 'BookingLog удаляется каскадом вместе с бронью: история теряется')
     def test_history_survives_deletion(self, admin_client_, booking, admin_user):
         BookingLog.objects.create(booking=booking, action='created', user=admin_user, message='создано')
         admin_client_.post(f'/booking/{booking.pk}/delete/', {'scope': 'single'})
@@ -143,7 +134,6 @@ class TestDelete:
 
 
 class TestGuestLinking:
-    @known_bug('DATA-3', 'ни один путь создания брони не привязывает Guest')
     def test_quick_create_links_guest(self, admin_client_, variant, specialist, cabinet):
         response = quick_create(admin_client_, variant, specialist, f.tomorrow_at(12), cabinet, guest='Петрова Анна')
         booking = Booking.objects.get(pk=response.json()['booking_id'])

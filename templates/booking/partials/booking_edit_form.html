@@ -188,8 +188,16 @@
     <div data-role="validation-message" class="alert d-none mb-3"></div>
 
     {% if form.non_field_errors %}
-        <div class="alert alert-danger">
-            {{ form.non_field_errors }}
+        <div class="alert alert-danger" style="white-space: pre-line">
+            {% for error in form.non_field_errors %}{{ error }}{% if not forloop.last %}<br>{% endif %}{% endfor %}
+        </div>
+    {% endif %}
+    {% if form.show_conflict_confirm %}
+        <div class="form-check mb-3">
+            {{ form.confirm_conflicts }}
+            <label class="form-check-label fw-semibold" for="{{ form.confirm_conflicts.id_for_label }}">
+                {{ form.confirm_conflicts.label }}
+            </label>
         </div>
     {% endif %}
 

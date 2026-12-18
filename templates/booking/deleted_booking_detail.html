@@ -189,8 +189,16 @@
                                 </div>
                             </div>
                             {% endif %}
-                            <button type="submit" class="btn btn-success w-100 mb-2" 
-                                    {% if conflicts and not conflicts.error %}disabled title="Невозможно восстановить из-за конфликтов"{% endif %}>
+                            {% if conflicts and not conflicts.error %}
+                            <div class="form-check mb-2">
+                                <input class="form-check-input" type="checkbox" name="force" value="1" id="restoreForce">
+                                <label class="form-check-label" for="restoreForce">
+                                    Восстановить, несмотря на занятость (двойная запись)
+                                </label>
+                            </div>
+                            {% endif %}
+                            <button type="submit" class="btn btn-success w-100 mb-2"
+                                    {% if conflicts.error %}disabled title="{{ conflicts.error }}"{% endif %}>
                                 <i class="bi bi-arrow-counterclockwise"></i> Восстановить
                             </button>
                         </form>

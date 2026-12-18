@@ -1,4 +1,4 @@
-Здравствуйте, {{ specialist_name }}!
+{% autoescape off %}Здравствуйте, {{ specialist_name }}!
 
 У вас новое бронирование.
 
@@ -17,4 +17,4 @@
 ---
 Satva Wellness Booking System
 Это автоматическое уведомление, пожалуйста, не отвечайте на это письмо.
-
+{% endautoescape %}

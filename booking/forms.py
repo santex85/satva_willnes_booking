@@ -409,6 +409,12 @@ class SpecialistRegistrationForm(forms.Form):
 
 class BookingEditForm(forms.ModelForm):
     """Форма для редактирования бронирования"""
+    confirm_conflicts = forms.BooleanField(
+        required=False,
+        label='Сохранить, несмотря на конфликты',
+        widget=forms.CheckboxInput(attrs={'class': 'form-check-input'}),
+    )
+    show_conflict_confirm = False
     start_datetime = forms.DateTimeField(
         widget=forms.DateTimeInput(
             format='%Y-%m-%dT%H:%M',
@@ -594,32 +600,18 @@ class BookingEditForm(forms.ModelForm):
             if reason:
                 raise forms.ValidationError(reason, code='specialist_unavailable')
 
-        # Проверка конфликтов (исключая текущее бронирование) - только для предупреждения
-        from .utils import check_booking_conflicts
-        booking_id = self.instance.pk if self.instance else None
-        conflicts = check_booking_conflicts(
-            start_time=start_time,
-            service_variant=service_variant,
-            specialist=specialist,
-            cabinet=cabinet,
-            exclude_booking_id=booking_id
-        )
-        
-        # Сохраняем информацию о конфликтах для предупреждения (не блокируем сохранение)
-        if conflicts:
-            conflict_messages = []
-            if conflicts.get('specialist_busy'):
-                conflict_messages.append('Специалист занят в это время')
-            if conflicts.get('cabinet_busy'):
-                conflict_messages.append('Кабинет занят в это время')
-            if conflicts.get('specialist_not_available'):
-                conflict_messages.append('Специалист не работает в это время')
-            if conflicts.get('cabinet_not_available'):
-                conflict_messages.append('Кабинет недоступен в это время')
-            
-            # Сохраняем предупреждение вместо блокировки
-            cleaned_data['conflicts'] = conflicts
-            cleaned_data['conflicts_warning'] = '; '.join(conflict_messages) if conflict_messages else 'Выбранное время имеет конфликты'
+        # Конфликты (мастер/кабинет заняты, кабинет закрыт, мастер не делает услугу) — сохраняем
+        # только с явным подтверждением (решение владельца). Проверяем, если меняется слот.
+        from .booking_service import conflicts_text, slot_conflicts
+        slot_or_cabinet_changed = slot_changed or (instance.pk and instance.cabinet_id != cabinet.id)
+        if slot_or_cabinet_changed and new_status != 'canceled':
+            found = slot_conflicts(start_time, service_variant, specialist, cabinet,
+                                   exclude_ids=[instance.pk] if instance.pk else [])
+            if found:
+                if not cleaned_data.get('confirm_conflicts'):
+                    self.show_conflict_confirm = True
+                    raise forms.ValidationError('Есть конфликты:\n' + conflicts_text(found), code='booking_conflict')
+                cleaned_data['conflicts_warning'] = 'Сохранено несмотря на конфликты:\n' + conflicts_text(found)
 
         cleaned_data['start_datetime'] = start_time
 
@@ -722,13 +714,12 @@ class CabinetClosureForm(forms.ModelForm):
 
         conflicting_bookings = Booking.objects.filter(
             cabinet=cabinet,
-            status='confirmed',
             start_time__lt=end_time,
             end_time__gt=start_time,
-        )
+        ).exclude(status__in=Booking.NON_BLOCKING_STATUSES)
         if conflicting_bookings.exists():
             raise forms.ValidationError(
-                'В выбранный период у кабинета есть подтверждённые бронирования. '
+                'В выбранный период у кабинета есть бронирования. '
                 'Перенесите или отмените их перед закрытием.'
             )
 

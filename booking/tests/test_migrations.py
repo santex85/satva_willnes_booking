@@ -66,3 +66,25 @@ def test_0015_keeps_existing_schedules_and_is_reversible(migrator):
 
     reverted = migrator.apply_tested_migration(('booking', '0014_user_api_key'))
     assert reverted.apps.get_model('booking', 'SpecialistSchedule').objects.count() == 1
+
+
+def test_0016_keeps_history_and_fills_booking_ref(migrator):
+    from django.utils import timezone
+
+    old_state = migrator.apply_initial_migration(('booking', '0015_specialist_schedule_exceptions'))
+    Booking = old_state.apps.get_model('booking', 'Booking')
+    BookingLog = old_state.apps.get_model('booking', 'BookingLog')
+    _, cabinet, variant, specialist = _base_objects(old_state.apps)
+    booking = Booking.objects.create(guest_name='Гость', service_variant=variant, specialist=specialist,
+                                     cabinet=cabinet, start_time=timezone.now(), end_time=timezone.now())
+    for action in ('created', 'updated'):
+        BookingLog.objects.create(booking=booking, action=action, message=action)
+
+    new_state = migrator.apply_tested_migration(('booking', '0016_bookinglog_keep_history'))
+    BookingLog = new_state.apps.get_model('booking', 'BookingLog')
+    Booking = new_state.apps.get_model('booking', 'Booking')
+    assert BookingLog.objects.count() == 2
+    assert set(BookingLog.objects.values_list('booking_ref_id', flat=True)) == {booking.pk}
+    # после миграции удаление брони больше не стирает историю
+    Booking.objects.filter(pk=booking.pk).delete()
+    assert BookingLog.objects.filter(booking__isnull=True, booking_ref_id=booking.pk).count() == 2

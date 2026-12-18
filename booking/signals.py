@@ -7,6 +7,7 @@ from django.core.mail import send_mail
 from django.template.loader import render_to_string
 from django.utils import timezone
 from django.conf import settings
+from django.db import transaction
 import logging
 import json
 
@@ -15,73 +16,96 @@ from .models import Booking, SystemSettings, DeletedBooking, BookingSeries
 logger = logging.getLogger(__name__)
 
 
+def _notifications_enabled():
+    try:
+        return SystemSettings.get_solo().send_email_notifications
+    except Exception as e:  # noqa: BLE001
+        logger.error(f"Error getting system settings: {e}")
+        return False
+
+
+def _booking_context(instance, specialist):
+    local_start = timezone.localtime(instance.start_time)
+    local_end = timezone.localtime(instance.end_time)
+    return {
+        'specialist_name': specialist.full_name,
+        'guest_name': instance.guest_name,
+        'guest_room': instance.guest_room_number or 'Не указан',
+        'service_name': instance.service_variant.service.name,
+        'service_variant': instance.service_variant.name_suffix,
+        'cabinet_name': instance.cabinet.name,
+        'start_time': local_start.strftime('%d.%m.%Y в %H:%M'),
+        'end_time': local_end.strftime('%H:%M'),
+        'date': local_start.strftime('%d.%m.%Y'),
+        'time_range': f"{local_start.strftime('%H:%M')} - {local_end.strftime('%H:%M')}",
+        'status': dict(Booking.STATUS_CHOICES).get(instance.status, instance.status),
+    }
+
+
+def _send(recipient, subject, body, html=None, booking_id=None):
+    try:
+        send_mail(subject=subject, message=body, from_email=settings.DEFAULT_FROM_EMAIL,
+                  recipient_list=[recipient], html_message=html, fail_silently=False)
+        logger.info(f"Email notification sent to {recipient} for booking {booking_id}")
+    except Exception as e:  # noqa: BLE001 — письмо не должно ломать запись
+        logger.error(f"Error sending email notification for booking {booking_id}: {e}", exc_info=True)
+
+
 @receiver(post_save, sender=Booking)
 def send_booking_notification(sender, instance, created, **kwargs):
     """
-    Отправляет email-уведомление специалисту при создании нового бронирования
+    Уведомления специалисту (после фиксации транзакции — при откате письмо не уйдёт):
+      * новая бронь;
+      * перенос времени, назначение другому мастеру (старому — «запись снята», новому — «новая»),
+        отмена брони.
+    Серия: одно письмо на серию (по первой брони), а не по письму на каждое повторение.
     """
-    # Отправляем уведомление только при создании нового бронирования
-    if not created:
+    if getattr(instance, '_silent', False) or not _notifications_enabled():
         return
-    
-    # Проверяем настройки системы
-    try:
-        system_settings = SystemSettings.get_solo()
-        if not system_settings.send_email_notifications:
-            logger.debug("Email notifications are disabled in system settings")
-            return
-    except Exception as e:
-        logger.error(f"Error getting system settings: {e}")
+    if created and instance.series_id and instance.sequence and instance.sequence > 1:
         return
-    
-    # Проверяем, есть ли email у специалиста
+
+    original = getattr(instance, '_original_slot', None)
+    jobs = []
     specialist = instance.specialist
-    user = specialist.user
-    
-    if not user.email:
-        logger.debug(f"Specialist {specialist.full_name} has no email address")
-        return
-    
-    try:
-        # Форматируем дату и время для письма
-        local_start = timezone.localtime(instance.start_time)
-        local_end = timezone.localtime(instance.end_time)
-        
-        # Подготовка контекста для шаблона
-        context = {
-            'specialist_name': specialist.full_name,
-            'guest_name': instance.guest_name,
-            'guest_room': instance.guest_room_number or 'Не указан',
-            'service_name': instance.service_variant.service.name,
-            'service_variant': instance.service_variant.name_suffix,
-            'cabinet_name': instance.cabinet.name,
-            'start_time': local_start.strftime('%d.%m.%Y в %H:%M'),
-            'end_time': local_end.strftime('%H:%M'),
-            'date': local_start.strftime('%d.%m.%Y'),
-            'time_range': f"{local_start.strftime('%H:%M')} - {local_end.strftime('%H:%M')}",
-            'status': dict(Booking.STATUS_CHOICES).get(instance.status, instance.status),
-        }
-        
-        # Рендерим текст письма
-        email_subject = f'Новое бронирование на {context["date"]}'
-        email_body = render_to_string('booking/emails/new_booking_notification.txt', context)
-        email_html = render_to_string('booking/emails/new_booking_notification.html', context)
-        
-        # Отправляем email
-        send_mail(
-            subject=email_subject,
-            message=email_body,
-            from_email=settings.DEFAULT_FROM_EMAIL,
-            recipient_list=[user.email],
-            html_message=email_html,
-            fail_silently=False,
-        )
-        
-        logger.info(f"Email notification sent to {user.email} for booking {instance.id}")
-        
-    except Exception as e:
-        logger.error(f"Error sending email notification for booking {instance.id}: {e}", exc_info=True)
-        # Не прерываем выполнение, если email не отправился
+    if created:
+        context = _booking_context(instance, specialist)
+        subject = f'Новое бронирование на {context["date"]}'
+        if instance.series_id:
+            subject = f'Новая серия бронирований с {context["date"]}'
+        jobs.append((specialist.user.email, subject,
+                     render_to_string('booking/emails/new_booking_notification.txt', context),
+                     render_to_string('booking/emails/new_booking_notification.html', context)))
+    elif original is not None:
+        old_start, old_specialist_id, _variant, old_status = original
+        context = _booking_context(instance, specialist)
+        if old_specialist_id != instance.specialist_id:
+            from .models import SpecialistProfile
+            old_specialist = SpecialistProfile.objects.filter(pk=old_specialist_id).select_related('user').first()
+            if old_specialist and old_specialist.user.email:
+                jobs.append((old_specialist.user.email, f'Запись снята с вас: {context["date"]}',
+                             f'Здравствуйте, {old_specialist.full_name}!\n\nЗапись гостя {instance.guest_name} '
+                             f'на {context["start_time"]} передана другому специалисту.\n', None))
+            jobs.append((specialist.user.email, f'Новое бронирование на {context["date"]}',
+                         render_to_string('booking/emails/new_booking_notification.txt', context),
+                         render_to_string('booking/emails/new_booking_notification.html', context)))
+        elif instance.status == 'canceled' and old_status != 'canceled':
+            jobs.append((specialist.user.email, f'Запись отменена: {context["date"]}',
+                         f'Здравствуйте, {specialist.full_name}!\n\nЗапись гостя {instance.guest_name} '
+                         f'на {context["start_time"]} ({context["service_name"]}) отменена.\n', None))
+        elif old_start != instance.start_time:
+            old_local = timezone.localtime(old_start).strftime('%d.%m.%Y %H:%M')
+            jobs.append((specialist.user.email, f'Запись перенесена: {context["date"]}',
+                         f'Здравствуйте, {specialist.full_name}!\n\nЗапись гостя {instance.guest_name} '
+                         f'перенесена с {old_local} на {context["start_time"]} '
+                         f'({context["service_name"]}, кабинет {context["cabinet_name"]}).\n', None))
+
+    booking_id = instance.pk
+    for recipient, subject, body, html in jobs:
+        if not recipient:
+            continue
+        transaction.on_commit(
+            lambda r=recipient, s=subject, b=body, h=html: _send(r, s, b, h, booking_id=booking_id))
 
 
 # Thread-local storage для хранения текущего пользователя и причины удаления
@@ -126,58 +150,14 @@ def log_deleted_booking(sender, instance, **kwargs):
     """
     Логирует удаленное бронирование перед его удалением из базы данных.
     """
+    if getattr(instance, '_archived', False):
+        return  # уже заархивировано сервисом удаления (booking/booking_service.py)
     try:
-        # Получаем данные бронирования
-        booking_data = {
-            'guest_name': instance.guest_name,
-            'guest_room_number': instance.guest_room_number,
-            'service_variant_id': instance.service_variant_id,
-            'service_variant_name': str(instance.service_variant),
-            'specialist_id': instance.specialist_id,
-            'specialist_name': instance.specialist.full_name if instance.specialist else None,
-            'cabinet_id': instance.cabinet_id,
-            'cabinet_name': instance.cabinet.name if instance.cabinet else None,
-            'start_time': instance.start_time.isoformat() if instance.start_time else None,
-            'end_time': instance.end_time.isoformat() if instance.end_time else None,
-            'status': instance.status,
-            'created_by_id': instance.created_by_id,
-            'created_by_username': instance.created_by.username if instance.created_by else None,
-            'series_id': instance.series_id,
-            'sequence': instance.sequence,
-        }
+        from .booking_service import archive_booking
 
-        # Получаем данные серии, если есть
-        series_data = None
-        if instance.series:
-            series = instance.series
-            series_data = {
-                'id': series.id,
-                'start_time': series.start_time.isoformat() if series.start_time else None,
-                'frequency': series.frequency,
-                'interval': series.interval,
-                'occurrence_count': series.occurrence_count,
-                'end_date': series.end_date.isoformat() if series.end_date else None,
-                'weekdays': series.weekdays,
-                'excluded_dates': [d.isoformat() if isinstance(d, type(timezone.now().date())) else str(d) for d in (series.excluded_dates or [])],
-                'created_by_id': series.created_by_id,
-            }
-
-        # Получаем пользователя и причину удаления из thread-local storage
-        deleted_by = get_current_user()
-        deletion_reason = get_deletion_reason()
-        deletion_scope = get_deletion_scope()
-
-        # Создаем запись в архиве удаленных бронирований
-        DeletedBooking.objects.create(
-            original_id=instance.id,
-            booking_data=booking_data,
-            series_id=instance.series_id if instance.series else None,
-            series_data=series_data,
-            deleted_by=deleted_by,
-            deletion_reason=deletion_reason,
-            deletion_scope=deletion_scope,
-        )
-
+        # Запасной путь (каскадные удаления и т.п.): автор/причина — из thread-local, если заданы.
+        archive_booking(instance, user=get_current_user(), reason=get_deletion_reason(),
+                        scope=get_deletion_scope())
         logger.info(f"Booking {instance.id} logged to DeletedBooking archive before deletion")
 
     except Exception as e:

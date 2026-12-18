@@ -101,18 +101,20 @@
                         <div class="col-12 col-md-6">
                             <label for="guest_name" class="form-label">Имя гостя *</label>
                             <input type="text" class="form-control" name="guest_name" id="guest_name"
-                                   placeholder="Введите имя гостя" required data-guest-autocomplete>
+                                   placeholder="Введите имя гостя" required minlength="2" maxlength="200"
+                                   value="{{ draft.guest_name|default:'' }}" data-guest-autocomplete>
                         </div>
                         <div class="col-12 col-md-6">
                             <label for="guest_room_number" class="form-label">Номер комнаты</label>
                             <input type="text" class="form-control" name="guest_room_number" id="guest_room_number"
-                                   placeholder="Введите номер комнаты">
+                                   placeholder="Введите номер комнаты" maxlength="20"
+                                   value="{{ draft.guest_room_number|default:'' }}">
                         </div>
                     </div>
 
                     <div class="mt-3">
                         <label for="booking_comment" class="form-label">Комментарий</label>
-                        <textarea class="form-control" name="comment" id="booking_comment" rows="2" placeholder="Комментарий к бронированию…"></textarea>
+                        <textarea class="form-control" name="comment" id="booking_comment" rows="2" placeholder="Комментарий к бронированию…">{{ draft.comment|default:'' }}</textarea>
                     </div>
 
                     <div class="d-grid gap-2 d-md-flex justify-content-md-end">

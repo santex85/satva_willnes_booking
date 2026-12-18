@@ -45,7 +45,8 @@ try:
     print(data)
     sys.exit(0 if data.get('status') == 'ok' else 1)
 except urllib.error.HTTPError as error:
-    if error.code != 404:
+    # 404/400 — /healthz нет в этой (старой) версии; 503 и прочее — приложение неисправно.
+    if error.code not in (400, 404):
         sys.exit(1)
 sys.exit(0 if get('/accounts/login/').status == 200 else 1)
 PY
@@ -74,8 +75,11 @@ healthz_via_nginx() {
     local base="https://127.0.0.1:${NGINX_HTTPS_PORT:-443}" code
     code=$(curl -sk --max-time 10 -o /dev/null -w '%{http_code}' "$base/healthz" || true)
     [ "$code" = 200 ] && return 0
-    # Старая версия без /healthz (откат): проверяем страницу входа.
-    [ "$code" = 404 ] && curl -fsk --max-time 10 -H 'Host: localhost' "$base/accounts/login/" >/dev/null
+    # 404/400 — старая версия без /healthz (откат): проверяем страницу входа. 503/502 — неисправно.
+    case "$code" in
+        400|404) curl -fsk --max-time 10 -H 'Host: localhost' "$base/accounts/login/" >/dev/null ;;
+        *) return 1 ;;
+    esac
 }
 
 wait_healthy_via_nginx() {

@@ -66,13 +66,13 @@ rollback() {
         compose build --quiet web
     fi
     GIT_COMMIT_SHA="$PREV_SHA" compose up -d --no-deps web
+    mark_deployed "$PREV_SHA"
     if [ "$NGINX_CHANGED" = 1 ]; then
         compose up -d --no-deps --force-recreate nginx
     else
         reload_nginx
     fi
     if wait_healthy 30 && wait_healthy_via_nginx 10; then
-        mark_deployed "$PREV_SHA"
         warn "Возвращена версия $PREV_SHA (БД не трогали; бэкап: $BACKUP_FILE)"
     else
         die "После отката приложение не отвечает — смотрите docker compose logs web nginx"

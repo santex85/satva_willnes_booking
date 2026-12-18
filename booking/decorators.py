@@ -46,22 +46,7 @@ admin_required = group_required('Admin', 'SuperAdmin')
 specialist_required = group_required('Specialist')
 def staff_required(view_func):
     """
-    Декоратор для сотрудников (Django is_staff).
+    Раньше требовал is_staff. Теперь ролей две — Админ и Специалист, и всё, что делал «staff»
+    (закрытия кабинетов, технические заметки), доступно роли Админ.
     """
-
-    def wrapper(request, *args, **kwargs):
-        if not request.user.is_authenticated:
-            if request.headers.get('X-Requested-With') == 'XMLHttpRequest' or request.path.startswith('/api/'):
-                return JsonResponse({'error': 'Сессия истекла. Обновите страницу и войдите снова.'}, status=401)
-            return redirect_to_login(request.path)
-
-        if request.user.is_staff or request.user.is_superuser:
-            return view_func(request, *args, **kwargs)
-
-        if request.headers.get('X-Requested-With') == 'XMLHttpRequest' or request.path.startswith('/api/'):
-            return JsonResponse({'error': 'Доступ запрещен'}, status=403)
-        raise PermissionDenied
-
-    return wrapper
-
-
+    return admin_required(view_func)

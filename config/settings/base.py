@@ -68,6 +68,8 @@ INSTALLED_APPS = [
     'booking',
     'solo',
     'django_cf_turnstile',
+    'rest_framework_simplejwt.token_blacklist',
+    'axes',
 ]
 
 MIDDLEWARE = [
@@ -79,7 +81,25 @@ MIDDLEWARE = [
     'django.contrib.messages.middleware.MessageMiddleware',
     'django.middleware.clickjacking.XFrameOptionsMiddleware',
     'booking.middleware.ErrorLoggingMiddleware',
+    # Последним: блокировка подбора пароля на форме входа и в админке.
+    'axes.middleware.AxesMiddleware',
 ]
+
+AUTHENTICATION_BACKENDS = [
+    # Сначала axes: отклоняет вход для заблокированных после серии неудачных попыток.
+    'axes.backends.AxesStandaloneBackend',
+    'booking.auth_backends.CaseInsensitiveModelBackend',
+]
+
+# Защита от подбора пароля (django-axes): 10 неудачных попыток для пары логин+IP -> пауза 15 минут.
+from datetime import timedelta as _timedelta  # noqa: E402
+AXES_FAILURE_LIMIT = 10
+AXES_COOLOFF_TIME = _timedelta(minutes=15)
+AXES_LOCKOUT_PARAMETERS = [['username', 'ip_address']]
+AXES_RESET_ON_SUCCESS = True
+AXES_LOCKOUT_TEMPLATE = 'registration/lockout.html'
+AXES_IPWARE_META_PRECEDENCE_ORDER = ['HTTP_X_REAL_IP', 'REMOTE_ADDR']
+AXES_USERNAME_CALLABLE = 'booking.auth_backends.axes_username'
 
 ROOT_URLCONF = 'config.urls'
 
@@ -93,6 +113,7 @@ TEMPLATES = [
                 'django.template.context_processors.request',
                 'django.contrib.auth.context_processors.auth',
                 'django.contrib.messages.context_processors.messages',
+                'booking.context_processors.roles',
             ],
         },
     },
@@ -230,8 +251,9 @@ LOGGING = {
 # REST Framework settings
 REST_FRAMEWORK = {
     'DEFAULT_AUTHENTICATION_CLASSES': [
-        'rest_framework_simplejwt.authentication.JWTAuthentication',
+        # API-ключ первым: иначе «Authorization: Bearer satva_…» перехватывает JWT.
         'booking.authentication.ApiKeyAuthentication',
+        'rest_framework_simplejwt.authentication.JWTAuthentication',
         'rest_framework.authentication.SessionAuthentication',
     ],
     'DEFAULT_PERMISSION_CLASSES': [
@@ -250,6 +272,11 @@ REST_FRAMEWORK = {
     'DEFAULT_PAGINATION_CLASS': 'rest_framework.pagination.PageNumberPagination',
     'PAGE_SIZE': 50,
     'EXCEPTION_HANDLER': 'booking.api_exceptions.exception_handler',
+    # Ограничение частоты: получение/обновление токенов и поиск гостей.
+    'DEFAULT_THROTTLE_RATES': {
+        'auth': '20/min',
+        'guest_search': '120/min',
+    },
 }
 
 SPECTACULAR_SETTINGS = {
@@ -257,6 +284,8 @@ SPECTACULAR_SETTINGS = {
     'DESCRIPTION': 'REST API v1 для системы бронирования Satva Wellness',
     'VERSION': '1.0.0',
     'SERVE_INCLUDE_SCHEMA': False,
+    # Схема и Swagger — только для вошедших пользователей.
+    'SERVE_PERMISSIONS': ['rest_framework.permissions.IsAuthenticated'],
 }
 
 # JWT settings

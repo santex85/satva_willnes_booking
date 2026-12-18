@@ -45,7 +45,7 @@ def test_admin_creates_booking_from_calendar_slot(page, live_server, login_as, a
     expect(modal.locator(f'#specialist option[value="{specialist.pk}"]')).to_have_count(1)
     modal.locator('#specialist').select_option(str(specialist.pk))
     modal.locator('#guest_name').fill('Гость Из Браузера')
-    modal.locator('.modal-footer button[type=submit]').click()
+    modal.locator('#quickBookingForm .modal-footer button[type=submit]').click()
 
     expect(page.locator('#resultModal')).to_be_visible()
     booking = Booking.objects.get(guest_name='Гость Из Браузера')
@@ -101,7 +101,7 @@ def test_specialist_sets_day_off_and_reception_cannot_book(page, live_server, lo
     expect(modal.locator(f'#specialist option[value="{specialist.pk}"]')).to_have_count(1)
     modal.locator('#specialist').select_option(str(specialist.pk))
     modal.locator('#guest_name').fill('Гость В Выходной')
-    modal.locator('.modal-footer button[type=submit]').click()
+    modal.locator('#quickBookingForm .modal-footer button[type=submit]').click()
 
     error = modal.locator('#quickBookingError')
     expect(error).to_be_visible()
@@ -110,3 +110,22 @@ def test_specialist_sets_day_off_and_reception_cannot_book(page, live_server, lo
     expect(modal.locator('#guest_name')).to_have_value('Гость В Выходной')  # данные не потеряны
     assert not Booking.objects.filter(guest_name='Гость В Выходной').exists()
     admin_context.close()
+
+
+def test_reception_can_close_cabinet(page, live_server, login_as, admin_user, cabinet):
+    """QA-REC-7: модалка закрытия кабинета открывается и сохраняет закрытие (роль Админ без is_staff)."""
+    from booking.models import CabinetClosure
+
+    errors = []
+    page.on('pageerror', lambda exc: errors.append(str(exc)))
+    login_as(admin_user)
+    page.goto(f'{live_server.url}/calendar/')
+    page.get_by_role('button', name=re.compile('Закрыть кабинет')).click()
+    modal = page.locator('#cabinetClosureModal')
+    expect(modal).to_be_visible()
+    modal.locator('select[name=cabinet]').select_option(str(cabinet.pk))
+    modal.locator('input[name=reason]').fill('Ремонт')
+    modal.locator('button[type=submit]').click()
+    expect(modal).to_be_hidden()
+    assert CabinetClosure.objects.filter(cabinet=cabinet, reason='Ремонт').exists()
+    assert not errors, errors

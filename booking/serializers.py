@@ -510,6 +510,13 @@ class UserApiKeyCreateSerializer(serializers.Serializer):
     name = serializers.CharField(max_length=100)
     expires_at = serializers.DateTimeField(required=False, allow_null=True)
 
+    def validate_expires_at(self, value):
+        from django.utils import timezone as tz
+
+        if value is not None and value <= tz.now():
+            raise serializers.ValidationError('Срок действия ключа уже истёк — укажите дату в будущем.')
+        return value
+
     def validate_name(self, value):
         value = value.strip()
         if len(value) < 2:

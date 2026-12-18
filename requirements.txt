@@ -9,3 +9,4 @@ gunicorn==23.0.0
 sentry-sdk==2.78.0
 django-cf-turnstile==0.1.0
 whitenoise==6.6.0
+django-axes==9.1.0

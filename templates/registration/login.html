@@ -26,14 +26,17 @@
                             <i class="bi bi-person"></i> Имя пользователя
                         </label>
                         <input type="text" name="username" class="form-control form-control-lg"
-                               id="id_username" autofocus required>
+                               id="id_username" autofocus required autocomplete="username"
+                               autocapitalize="none" autocorrect="off" spellcheck="false"
+                               value="{{ form.username.value|default_if_none:'' }}">
                     </div>
                     <div class="mb-3">
                         <label for="id_password" class="form-label">
                             <i class="bi bi-lock"></i> Пароль
                         </label>
                         <input type="password" name="password" class="form-control form-control-lg"
-                               id="id_password" required>
+                               id="id_password" required autocomplete="current-password">
+                        <div class="text-end mt-1"><a class="small" href="{% url 'password_reset' %}">Забыли пароль?</a></div>
                     </div>
                     <input type="hidden" name="next" value="{{ next }}">
                     <button type="submit" class="btn btn-primary btn-lg w-100">

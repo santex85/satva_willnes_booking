@@ -6,6 +6,7 @@ from django.views.generic import DeleteView
 from django.urls import reverse, reverse_lazy
 from django.utils.decorators import method_decorator
 from django.forms import modelformset_factory
+from django.core.exceptions import PermissionDenied
 from django.db import transaction, models
 from django.db.models import Count, Sum, Min, Max, Avg
 from django.utils import timezone
@@ -265,30 +266,27 @@ def handle_series_booking_update(booking, updated_booking, recurrence_payload, u
 
 @login_required
 def index_view(request):
-    """
-    Главная страница - перенаправляет пользователя на его рабочую страницу
-    в зависимости от роли.
-    """
-    # Проверяем роль пользователя
-    user_groups = request.user.groups.values_list('name', flat=True)
-    
-    if request.user.is_superuser or 'Admin' in user_groups or 'SuperAdmin' in user_groups:
+    """Главная: администратора — в календарь, специалиста — в «Мои записи»."""
+    from .permissions import is_admin_user, is_specialist_user
+
+    if is_admin_user(request.user):
         return redirect('calendar')
-    elif 'Specialist' in user_groups:
+    if is_specialist_user(request.user):
         return redirect('my_schedule')
-    else:
-        # Если пользователь не входит ни в одну группу - показываем заглушку
-        return HttpResponse(
-            '<h1>Добро пожаловать!</h1><p>Ваш аккаунт ожидает назначения роли.</p>',
-            status=200
-        )
+    return render(request, 'booking/no_role.html')
 
 
 @login_required
 def calendar_view(request):
     """
-    Страница календаря для администраторов.
+    Страница календаря для администраторов. Специалиста перенаправляем в «Мои записи».
     """
+    from .permissions import is_admin_user, is_specialist_user
+
+    if not is_admin_user(request.user):
+        if is_specialist_user(request.user):
+            return redirect('my_schedule')
+        raise PermissionDenied
     # Добавляем форму для модального окна
     quick_form = QuickBookingForm()
     
@@ -310,13 +308,13 @@ def calendar_view(request):
             'border_color': colors['border']
         })
     
-    can_manage_closures = request.user.is_staff or request.user.is_superuser
+    can_manage_closures = True  # роль Админ (проверено выше)
     closure_form = None
     if can_manage_closures:
-        closure_form = CabinetClosureForm()
+        closure_form = CabinetClosureForm(auto_id="closure_%s")
         closure_form.fields['cabinet'].queryset = Cabinet.objects.filter(is_active=True).order_by('name')
 
-    can_manage_notes = request.user.is_staff or request.user.is_superuser
+    can_manage_notes = True
     note_form = None
     if can_manage_notes:
         note_form = CalendarNoteForm()
@@ -396,13 +394,19 @@ def specialists_overview_view(request):
     return render(request, 'specialists_overview.html', context)
 
 
-@specialist_required
+@login_required
 def my_schedule_view(request):
     """
     Страница графика для специалистов - показываем бронирования на неделю.
     """
-    specialist = get_object_or_404(SpecialistProfile, user=request.user)
-    today = datetime.date.today()
+    specialist = SpecialistProfile.objects.filter(user=request.user).first()
+    if specialist is None:
+        return render(request, 'booking/no_role.html', {
+            'title': 'У вас нет профиля специалиста',
+            'message': 'Страница «Мои записи» доступна специалистам. Обратитесь к администратору, '
+                       'если вы проводите процедуры.',
+        })
+    today = timezone.localdate()
     
     # Получаем бронирования на неделю вперед (7 дней)
     week_end = today + datetime.timedelta(days=6)

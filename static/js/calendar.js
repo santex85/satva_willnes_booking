@@ -1028,8 +1028,9 @@
         if (!canManageClosures) {
             return;
         }
-        const startInput = document.getElementById('id_start_time');
-        const endInput = document.getElementById('id_end_time');
+        // Поля ищем внутри формы закрытия: у формы заметки те же id (id_start_time/id_end_time).
+        const startInput = closureFormEl ? closureFormEl.querySelector('[name="start_time"]') : null;
+        const endInput = closureFormEl ? closureFormEl.querySelector('[name="end_time"]') : null;
         if (closureModalEl) {
             cabinetClosureModal = new bootstrap.Modal(closureModalEl);
             closureModalEl.addEventListener('hidden.bs.modal', () => {
@@ -1146,8 +1147,8 @@
         clearClosureErrors();
         closureFormEl.reset();
 
-        const startInput = document.getElementById('id_start_time');
-        const endInput = document.getElementById('id_end_time');
+        const startInput = closureFormEl.querySelector('[name="start_time"]');
+        const endInput = closureFormEl.querySelector('[name="end_time"]');
 
         const baseDate = date instanceof Date ? new Date(date) : new Date();
         const startDate = new Date(baseDate);

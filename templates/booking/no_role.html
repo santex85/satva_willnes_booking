@@ -1,0 +1,12 @@
+{% extends 'base.html' %}
+{% block title %}Нет доступа{% endblock %}
+{% block content %}
+<div class="row justify-content-center">
+    <div class="col-12 col-md-8 col-lg-6">
+        <div class="alert alert-info mt-4">
+            <h1 class="h5"><i class="bi bi-hourglass-split"></i> {{ title|default:"Ваш аккаунт ожидает назначения роли" }}</h1>
+            <p class="mb-0">{{ message|default:"Обратитесь к администратору салона: он назначит вам роль и услуги." }}</p>
+        </div>
+    </div>
+</div>
+{% endblock %}

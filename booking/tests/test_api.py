@@ -24,7 +24,6 @@ def test_admin_sees_all_bookings(api_admin, booking, other_booking):
     assert _ids(api_admin.get('/api/v1/bookings/')) == {booking.pk, other_booking.pk}
 
 
-@known_bug('SEC-3/API-2', 'calendar-feed отдаёт специалисту брони всех мастеров с именами гостей')
 def test_calendar_feed_for_specialist_contains_only_own(api_specialist, booking, other_booking):
     response = api_specialist.get(FEED)
     assert response.status_code == 200
@@ -45,12 +44,10 @@ class TestApiKeys:
         response = APIClient().get('/api/v1/bookings/', HTTP_X_API_KEY=raw_key)
         assert response.status_code == 200
 
-    @known_bug('API-13/LIVE-8', 'заголовок «Authorization: Api-Key …» не работает (bytes сравниваются со str)')
     def test_authorization_api_key_header(self, raw_key, booking):
         response = APIClient().get('/api/v1/bookings/', HTTP_AUTHORIZATION=f'Api-Key {raw_key}')
         assert response.status_code == 200
 
-    @known_bug('API-13/LIVE-8', '«Bearer satva_…» перехватывает JWT-аутентификация')
     def test_bearer_api_key_header(self, raw_key, booking):
         response = APIClient().get('/api/v1/bookings/', HTTP_AUTHORIZATION=f'Bearer {raw_key}')
         assert response.status_code == 200
@@ -73,7 +70,6 @@ class TestJwt:
         client.credentials(HTTP_AUTHORIZATION=f'Bearer {tokens["access"]}')
         assert client.get('/api/v1/bookings/').status_code == 200
 
-    @known_bug('SEC-6', 'ротация refresh-токена без token_blacklist: старый refresh работает снова')
     def test_rotated_refresh_token_cannot_be_reused(self, specialist):
         client = APIClient()
         tokens = client.post('/api/v1/auth/token/', {'username': 'spec', 'password': 'pass-12345'},

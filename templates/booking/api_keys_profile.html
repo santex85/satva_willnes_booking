@@ -9,8 +9,8 @@
         <h1 class="h3 mb-0">
             <i class="bi bi-key"></i> API-ключи
         </h1>
-        <a href="{% url 'calendar' %}" class="btn btn-outline-secondary">
-            <i class="bi bi-arrow-left"></i> К календарю
+        <a href="{% if is_admin_role %}{% url 'calendar' %}{% else %}{% url 'index' %}{% endif %}" class="btn btn-outline-secondary">
+            <i class="bi bi-arrow-left"></i> {% if is_admin_role %}К календарю{% else %}Назад{% endif %}
         </a>
     </div>
 

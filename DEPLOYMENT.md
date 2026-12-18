@@ -131,7 +131,8 @@ docker compose build
 docker compose up -d
 docker compose ps
 docker compose exec web python manage.py createsuperuser
-# Опционально: docker compose exec web python manage.py shell < init_data.py
+# Справочники (кабинеты, услуги, группы) заводятся в интерфейсе; демо-данные (seed_demo) на проде запрещены.
+# Read-only проверка данных: docker compose exec web python manage.py data_audit
 ```
 
 Ожидаются контейнеры: `satva_wellness_db`, `satva_wellness_web`, `satva_wellness_nginx`.

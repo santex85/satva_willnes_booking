@@ -46,75 +46,50 @@ Satva Wellness Booking System - это комплексная система у�
 - **API**: Django REST Framework с JWT аутентификацией
 - **Деплой**: Docker (рекомендуется), Gunicorn + Nginx
 
-## Установка и настройка
+## Локальная разработка и тестирование
+
+Локальная среда работает с **отдельной** базой в Docker (`127.0.0.1:5460`, база `satva_dev`)
+и не трогает ни прод, ни локальный Postgres на 5432.
 
 ### Требования
-- Python 3.12+
-- PostgreSQL 12+
-- pip
+- Python 3.12, Docker (для dev-Postgres)
 
-### Установка
+### Первый запуск
+```bash
+make dev-venv      # .venv + зависимости (requirements-dev.txt)
+make dev-up        # dev-Postgres на 127.0.0.1:5460
+make dev-migrate   # миграции
+make dev-seed      # демо-данные: кабинеты, услуги, админ, 5 специалистов, брони
+make dev-run       # http://127.0.0.1:8000
+```
+Логины и случайные пароли демо-пользователей — в `.dev/demo_credentials.txt` (каталог в `.gitignore`).
+`make dev-reset` пересоздаёт dev-базу с нуля (удаляет только dev-volume).
 
-1. **Клонируйте репозиторий и перейдите в директорию проекта**
-   ```bash
-   cd "Satva willnes booking"
-   ```
+### Автотесты
+```bash
+make test          # pytest на отдельной test-БД (создаётся и удаляется автоматически)
+make test-cov      # с отчётом покрытия
+make lint          # ruff
+```
+Тесты лежат в `booking/tests/`. Ошибки, найденные аудитом и ещё не исправленные, описаны тестами
+с отметкой `known_bug(...)` (xfail strict): тест описывает правильное поведение и «краснеет» с XPASS,
+как только ошибку исправят, — тогда отметку нужно снять в том же PR.
 
-2. **Создайте виртуальное окружение**
-   ```bash
-   python3 -m venv venv
-   source venv/bin/activate  # На Windows: venv\Scripts\activate
-   ```
+### Настройки по средам
+- `config.settings` → `config/settings/dev.py` — локальная разработка (по умолчанию в `manage.py`);
+- `config.settings.test` → автотесты и CI;
+- `config.settings_production` → `config/settings/prod.py` — прод (Docker), требует `DJANGO_SECRET_KEY`.
 
-3. **Установите зависимости**
-   ```bash
-   pip install -r requirements.txt
-   ```
+Любые параметры БД переопределяются переменными `DATABASE_NAME`, `DATABASE_USER`, `DATABASE_PASSWORD`,
+`DATABASE_HOST`, `DATABASE_PORT`. Чтобы локально работать со старой базой на 5432, задайте их явно.
 
-4. **Настройте базу данных PostgreSQL**
-   ```bash
-   createdb satva_wellness_booking
-   ```
-
-5. **Настройте переменные окружения**
-   Создайте файл `.env` в корне проекта:
-   ```env
-   DJANGO_SECRET_KEY=your-secret-key-here
-   DATABASE_NAME=satva_wellness_booking
-   DATABASE_USER=postgres
-   DATABASE_PASSWORD=your-password
-   DATABASE_HOST=localhost
-   DATABASE_PORT=5432
-   
-   # Email настройки (для отправки уведомлений специалистам)
-   EMAIL_HOST=smtp.gmail.com
-   EMAIL_PORT=587
-   EMAIL_USE_TLS=True
-   EMAIL_HOST_USER=your-email@gmail.com
-   EMAIL_HOST_PASSWORD=your-app-password
-   DEFAULT_FROM_EMAIL=your-email@gmail.com
-   ```
-   
-   **Примечание:** Для Gmail необходимо использовать "Пароль приложения" вместо обычного пароля. Для тестирования можно использовать консольный backend (см. `settings.py`).
-
-6. **Выполните миграции**
-
-   **Важно:** При первом применении миграций будет выполнена миграция `0011_add_guest_model.py`, которая создает модель Guest и мигрирует данные. Подробнее см. [MIGRATION_RISK_ANALYSIS.md](MIGRATION_RISK_ANALYSIS.md) и [DEPLOYMENT.md](DEPLOYMENT.md).
-   ```bash
-   python manage.py migrate
-   ```
-
-7. **Создайте суперпользователя**
-   ```bash
-   python manage.py createsuperuser
-   ```
-
-8. **Запустите сервер разработки**
-   ```bash
-   python manage.py runserver
-   ```
-
-Откройте браузер и перейдите по адресу: http://localhost:8000/
+### Проверка данных (безопасно и для прода)
+```bash
+python manage.py data_audit                     # локально
+docker compose exec web python manage.py data_audit   # на сервере, только чтение
+```
+Команда выполняется в транзакции `READ ONLY` и показывает пересекающиеся брони, некорректные графики,
+«осиротевших» пользователей, учётки с дефолтными паролями и т.п.
 
 ## Первичная настройка
 
@@ -161,10 +136,12 @@ satva-wellness-booking/
 │   ├── decorators.py    # Декораторы доступа
 │   ├── api_views.py     # REST API views
 │   ├── serializers.py   # API сериализаторы
-│   └── middleware.py    # Middleware для логирования
+│   ├── middleware.py    # Middleware для логирования
+│   ├── management/commands/  # seed_demo, data_audit, backfill_guests, ...
+│   └── tests/           # pytest: матрица прав, брони, API, миграции
 ├── config/              # Настройки проекта
-│   ├── settings.py      # Настройки разработки
-│   ├── settings_production.py  # Настройки production
+│   ├── settings/        # base.py, dev.py, test.py, prod.py
+│   ├── settings_production.py  # шим для прода → settings/prod.py
 │   └── urls.py          # Главный URLconf
 ├── templates/           # HTML шаблоны
 │   ├── base.html        # Базовый шаблон

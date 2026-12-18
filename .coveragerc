@@ -1,0 +1,8 @@
+[run]
+source = booking
+omit =
+    booking/migrations/*
+    booking/tests/*
+
+[report]
+skip_empty = true

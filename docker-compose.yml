@@ -7,10 +7,10 @@ services:
     environment:
       POSTGRES_DB: ${DATABASE_NAME:-satva_wellness_booking}
       POSTGRES_USER: ${DATABASE_USER:-postgres}
-      POSTGRES_PASSWORD: ${DATABASE_PASSWORD:-postgres}
+      POSTGRES_PASSWORD: ${DATABASE_PASSWORD:?DATABASE_PASSWORD must be set in .env}
       TZ: Asia/Bangkok
-    ports:
-      - "5432:5432"
+    # Порт наружу не публикуется: приложение ходит к БД по внутренней сети docker.
+    # Для отладки с сервера: docker compose exec db psql -U postgres
     healthcheck:
       test: ["CMD-SHELL", "pg_isready -U ${DATABASE_USER:-postgres}"]
       interval: 10s
@@ -19,11 +19,16 @@ services:
     networks:
       - satva_network
     restart: unless-stopped
+    logging:
+      driver: json-file
+      options: {max-size: "10m", max-file: "5"}
 
   web:
     build:
       context: .
       dockerfile: Dockerfile
+    # Явное имя образа: scripts/deploy.sh хранит предыдущие версии под тегами коммитов для отката.
+    image: satva_willnes_booking-web:latest
     container_name: satva_wellness_web
     volumes:
       - static_volume:/app/staticfiles
@@ -33,7 +38,7 @@ services:
       - DJANGO_SETTINGS_MODULE=config.settings_production
       - DATABASE_NAME=${DATABASE_NAME:-satva_wellness_booking}
       - DATABASE_USER=${DATABASE_USER:-postgres}
-      - DATABASE_PASSWORD=${DATABASE_PASSWORD:-postgres}
+      - DATABASE_PASSWORD=${DATABASE_PASSWORD:?DATABASE_PASSWORD must be set in .env}
       - DATABASE_HOST=db
       - DATABASE_PORT=5432
       - DJANGO_SECRET_KEY=${DJANGO_SECRET_KEY}
@@ -46,14 +51,28 @@ services:
       - EMAIL_HOST_PASSWORD=${EMAIL_HOST_PASSWORD}
       - DEFAULT_FROM_EMAIL=${DEFAULT_FROM_EMAIL}
       - SENTRY_DSN=${SENTRY_DSN:-}
+      - GIT_COMMIT_SHA=${GIT_COMMIT_SHA:-}
+      # Капча регистрации (без секретного ключа работает тестовая, пропускающая всех).
+      - CF_TURNSTILE_SITE_KEY=${CF_TURNSTILE_SITE_KEY:-}
+      - CF_TURNSTILE_SECRET_KEY=${CF_TURNSTILE_SECRET_KEY:-}
+    # Только для отладки с самого сервера; снаружи — через nginx.
     ports:
-      - "8001:8000"
+      - "127.0.0.1:8001:8000"
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request;urllib.request.urlopen(urllib.request.Request('http://127.0.0.1:8000/healthz',headers={'Host':'localhost'}),timeout=5)"]
+      interval: 30s
+      timeout: 10s
+      retries: 3
+      start_period: 40s
     depends_on:
       db:
         condition: service_healthy
     networks:
       - satva_network
     restart: unless-stopped
+    logging:
+      driver: json-file
+      options: {max-size: "10m", max-file: "5"}
 
   nginx:
     image: nginx:alpine
@@ -72,6 +91,9 @@ services:
     networks:
       - satva_network
     restart: unless-stopped
+    logging:
+      driver: json-file
+      options: {max-size: "10m", max-file: "5"}
 
 volumes:
   postgres_data:

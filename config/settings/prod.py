@@ -24,10 +24,11 @@ if not SECRET_KEY:
 DEBUG = False
 
 # WhiteNoise: serve static files via Django/Gunicorn (e.g. when nginx is unavailable)
+_HEAD = ('booking.health.HealthCheckMiddleware', 'django.middleware.security.SecurityMiddleware')
 MIDDLEWARE = [
-    'django.middleware.security.SecurityMiddleware',
+    *_HEAD,
     'whitenoise.middleware.WhiteNoiseMiddleware',
-] + [m for m in MIDDLEWARE if m != 'django.middleware.security.SecurityMiddleware']
+] + [m for m in MIDDLEWARE if m not in _HEAD]
 
 # Allowed hosts
 ALLOWED_HOSTS = os.environ.get('DJANGO_ALLOWED_HOSTS', '').split(',')
@@ -44,17 +45,19 @@ CSRF_COOKIE_SECURE = env_bool('CSRF_COOKIE_SECURE', True)
 SECURE_BROWSER_XSS_FILTER = True
 SECURE_CONTENT_TYPE_NOSNIFF = True
 X_FRAME_OPTIONS = 'DENY'
-# HSTS: 30 дней без поддоменов и preload — осторожное включение, можно увеличить через env.
-SECURE_HSTS_SECONDS = int(env_str('SECURE_HSTS_SECONDS', str(30 * 24 * 3600))) if SECURE_SSL_REDIRECT else 0
+# HSTS выставляет nginx (nginx/nginx.conf, 1 год). Если Django добавит свой, в ответе окажутся
+# два заголовка Strict-Transport-Security, а браузер учитывает только первый.
+# Без nginx (например, другой прокси) HSTS можно включить через env SECURE_HSTS_SECONDS.
+SECURE_HSTS_SECONDS = int(env_str('SECURE_HSTS_SECONDS', '0'))
 SECURE_HSTS_INCLUDE_SUBDOMAINS = False
 SECURE_HSTS_PRELOAD = False
-# Осознанно без includeSubDomains и preload (их трудно отменить) — не считаем это предупреждением.
-SILENCED_SYSTEM_CHECKS = ['security.W005', 'security.W021']
+# W004: HSTS ставит nginx. W005/W021: includeSubDomains и preload в Django не нужны.
+SILENCED_SYSTEM_CHECKS = ['security.W004', 'security.W005', 'security.W021']
 
 if CF_TURNSTILE_SECRET_KEY.startswith('1x0000000000'):  # noqa: F405
     logging.getLogger('django').warning(
         'CF_TURNSTILE_* не заданы: капча на регистрации работает с тестовыми ключами и пропускает всех. '
-        'Передайте реальные ключи в контейнер (docker-compose env_file).')
+        'Добавьте CF_TURNSTILE_SITE_KEY и CF_TURNSTILE_SECRET_KEY в .env на сервере.')
 
 # Database
 # Поддержка работы в Docker (DATABASE_HOST может быть именем сервиса)
@@ -72,7 +75,12 @@ DATABASES = {
 # Static files для Docker
 STATIC_URL = '/static/'
 STATIC_ROOT = BASE_DIR / 'staticfiles'
-STATICFILES_STORAGE = 'whitenoise.storage.CompressedManifestStaticFilesStorage'
+# Django 5.1+ не читает STATICFILES_STORAGE: без STORAGES статика собиралась без хешей,
+# а nginx отдаёт её как immutable на 30 дней — после деплоя браузеры видели старые JS/CSS.
+STORAGES = {
+    'default': {'BACKEND': 'django.core.files.storage.FileSystemStorage'},
+    'staticfiles': {'BACKEND': 'whitenoise.storage.CompressedManifestStaticFilesStorage'},
+}
 
 # Media files
 MEDIA_URL = '/media/'

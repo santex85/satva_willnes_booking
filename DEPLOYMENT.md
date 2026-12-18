@@ -23,36 +23,22 @@
 
 ## Быстрые команды и чек-лист
 
-### Команды
-
+### Команды (на сервере, в /opt/satva_willnes_booking)
 ```bash
-# Безопасный деплой (рекомендуется)
-make deploy-safe
-make deploy-safe-interactive   # с подтверждением каждого шага
-make deploy-safe-dry          # проверка без деплоя
-
-# Удаленный деплой
-make deploy-remote SSH_KEY=~/.ssh/id_ed25519 SERVER=root@YOUR_SERVER_IP
-
-# Проверка и откат
-make health-check
-make health-check-verbose
-make rollback-info
-make rollback-quick           # откат к состоянию до последнего деплоя
-
-# БД
-make backup-safe
-make restore-safe FILE=backups/db_YYYYMMDD_HHMMSS.sql.gz
+make deploy          # безопасный деплой origin/main (бэкап → миграции → /healthz → авто-откат)
+make rollback-quick  # откат на версию до последнего деплоя (БД не трогается)
+make rollback-info   # история деплоев
+make backup          # бэкап БД (pg_dump -Fc, проверка, ротация)
+make restore FILE=backups/db_....dump   # восстановление (с подтверждением и бэкапом текущего состояния)
+make health-check    # /healthz: БД доступна, миграции применены
+docker compose exec web python manage.py data_audit   # read-only проверка данных
 ```
+С локальной машины: `make deploy-remote SERVER=root@<ip>`.
 
 ### Чек-лист перед деплоем
-
-- [ ] Бэкап БД (делается автоматически в `deploy_safe.sh`)
-- [ ] Проверен `.env`, доступность БД, свободное место (≥1GB)
-- [ ] Все контейнеры запущены
-- [ ] По возможности: `make deploy-safe-dry` и `make health-check`
-
----
+- PR смержен в `main`, CI зелёный.
+- Для PR с миграциями — миграции проверены на копии прод-дампа (см. TESTING.md).
+- После деплоя: `make health-check`, открыть календарь, при необходимости `data_audit`.
 
 ## Локальное тестирование Docker
 
@@ -176,47 +162,52 @@ crontab -e
 
 ## Безопасный деплой
 
-Используйте `make deploy-safe` для production: автоматический бэкап БД, проверки до/после, откат при ошибках.
+`scripts/deploy.sh [ref]` (по умолчанию `origin/main`):
+1. Проверяет, что нет локальных правок отслеживаемых файлов и обновление — fast-forward.
+2. Делает бэкап БД `backups/db_<время>_pre_deploy_<коммит>.dump` (pg_dump -Fc, проверка `pg_restore --list`).
+3. Сохраняет текущий образ как `satva_willnes_booking-web:<старый коммит>`.
+4. Собирает новый образ и **до переключения** выполняет миграции новым образом (старый web продолжает работать).
+5. Перезапускает `web` (и `nginx`, если менялся `nginx.conf`, иначе `nginx -s reload`, чтобы nginx
+   узнал новый адрес контейнера) и ждёт `/healthz` изнутри web и через nginx. Если проверка не прошла —
+   автоматически возвращает предыдущий код и образ (БД не трогается: миграции только добавляют).
+   Обрыв SSH деплой не прерывает; вывод сохраняется в `.deploy/deploy.log`.
 
-### Фазы скрипта `scripts/deploy_safe.sh`
+Миграции больше не запускаются при старте контейнера (кроме первого запуска на пустой БД:
+`RUN_MIGRATIONS=1 docker compose up -d web`). Развёрнутая версия — `.deploy/current`, история успешных
+деплоев — `.deploy/history`, хранятся последние образы (текущий и предыдущий — всегда).
 
-1. **Подготовка:** проверка Docker, Git, места на диске, контейнеров, .env.
-2. **Бэкап:** pg_dump в `backups/db_*.sql.gz`, проверка целостности.
-3. **Деплой:** git pull, build web, migrate, collectstatic, docker compose up -d.
-4. **Проверка:** статус контейнеров, HTTP health check, БД, миграции, логи.
-5. **Откат при сбое:** восстановление БД из бэкапа, откат кода, перезапуск контейнеров.
+### Первый переход на эти скрипты (один раз)
 
-### Опции
+Старые `deploy_safe.sh`/`backup_db.sh` удалены, а `docker-compose.yml` изменился: порты БД и web
+больше не публикуются наружу, добавлены ротация логов и проверка `/healthz`, миграции больше
+не запускаются при старте контейнера. Поэтому первый раз — отдельный скрипт:
 
 ```bash
-./scripts/deploy_safe.sh [--dry-run] [--interactive] [--skip-backup]
+cd /opt/satva_willnes_booking
+PREV=$(git rev-parse --short HEAD)                 # версия, которая работает сейчас
+git fetch origin && git merge --ff-only origin/main
+./scripts/first_upgrade.sh "$PREV"
 ```
+Скрипт проверяет `.env`, делает бэкап, сохраняет работающий образ, собирает новый, применяет
+миграции (старый web в это время работает), проверяет `nginx -t`, пересоздаёт контейнеры
+(перерыв в несколько секунд, том с данными не трогается) и проверяет `/healthz` изнутри и через nginx.
+При любой ошибке сам возвращает прежнюю версию. Дальше — `make deploy`.
 
-### Вспомогательные скрипты
-
-- **Бэкап:** `./scripts/backup_db.sh` (опции: `--verify`, `--keep-days=30`).
-- **Восстановление:** `./scripts/restore_db.sh backups/db_YYYYMMDD_HHMMSS.sql.gz` (по умолчанию с подтверждением).
-- **Проверка:** `./scripts/health_check.sh` и `./scripts/health_check.sh --verbose`.
-- **Удаленный деплой:** `./scripts/deploy_remote.sh SSH_KEY SERVER` (с опциями `--dry-run`, `--interactive`).
-
-Логи деплоя: `logs/deploy_YYYYMMDD_HHMMSS.log`.
-
----
+`/healthz` доступен только с самого сервера (снаружи nginx отвечает 403).
+`nginx/nginx.conf` подключён одним файлом: после его изменения нужен
+`docker compose up -d --no-deps --force-recreate nginx` (`deploy.sh` делает это сам).
 
 ## Откат
 
-После успешного деплоя состояние сохраняется в `deploy_state.json`. Быстрый откат к состоянию до последнего деплоя:
-
 ```bash
-make rollback-info    # информация о последнем деплое
-make rollback-quick   # откат с подтверждением
-./scripts/rollback_quick.sh --dry-run
-./scripts/rollback_quick.sh --confirm   # без подтверждения (опасно)
+make rollback-quick                                   # код + образ на предыдущую версию
+./scripts/rollback.sh --with-db backups/db_....dump   # плюс восстановить БД из бэкапа
 ```
-
-Откат: бэкап текущей БД → checkout предыдущего commit → восстановление БД из бэкапа деплоя → перезапуск контейнеров. Работает только если деплой выполнялся через `deploy_safe.sh`.
-
----
+`scripts/restore.sh` останавливает web, делает бэкап текущего состояния (уже без новых записей),
+проверяет, что бэкап читается целиком, и одной транзакцией полностью заменяет схему данными из бэкапа
+(включая таблицы, появившиеся после него). При любой ошибке транзакция отменяется — данные прежние.
+Затем применяет миграции текущим кодом (если бэкап старее) и запускает web.
+Поддерживаются `.dump` и старые `.sql.gz`.
 
 ## Сбор информации с сервера
 
@@ -242,13 +233,15 @@ docker compose logs --tail=100 web
 
 ### Бэкапы БД
 
-Ручной бэкап:
-
-```bash
-docker compose exec db pg_dump -U postgres satva_wellness_booking | gzip > backup_$(date +%Y%m%d_%H%M%S).sql.gz
+Ежедневный бэкап по cron (рекомендуется, в 02:30 — до обновления сертификата в 03:00):
+```cron
+30 2 * * * cd /opt/satva_willnes_booking && ./scripts/backup.sh daily >> /var/log/satva-backup.log 2>&1
 ```
-
-Автоматические бэкапы: скрипт в `/opt/backup.sh` (или аналог) с вызовом pg_dump через `docker compose exec -T db`, затем добавить в cron, например `0 2 * * * /opt/backup.sh`.
+- Формат `pg_dump -Fc`, файл и `.sha256`, права 600, каталог 700.
+- Ротация: старше `KEEP_DAYS` (14) дней удаляются, 10 последних сохраняются всегда.
+- Копия за пределы сервера: задайте `BACKUP_COPY_CMD`, например `rclone copy {} remote:satva-backups`
+  (без внешней копии бэкап погибнет вместе с сервером).
+- Раз в месяц проверяйте восстановление на копии (TESTING.md → «Проверка миграций на копии прода»).
 
 ### Рекомендации
 
@@ -279,7 +272,7 @@ docker compose exec db pg_dump -U postgres satva_wellness_booking | gzip > backu
 
 ## Миграция Guest Model
 
-При первом применении миграций после обновления кода выполняется миграция `0011_add_guest_model.py`: создается таблица гостей, данные переносятся из `guest_name`. Время выполнения зависит от количества бронирований. `deploy_safe.sh` создает бэкап перед миграциями. Подробности и риски: [MIGRATION_RISK_ANALYSIS.md](MIGRATION_RISK_ANALYSIS.md).
+При первом применении миграций после обновления кода выполняется миграция `0011_add_guest_model.py`: создается таблица гостей, данные переносятся из `guest_name`. Время выполнения зависит от количества бронирований. `scripts/deploy.sh` создаёт бэкап перед миграциями. Подробности и риски: [MIGRATION_RISK_ANALYSIS.md](MIGRATION_RISK_ANALYSIS.md).
 
 ---
 

@@ -26,8 +26,8 @@ ssh_exec() {
 
 # Функция для маскировки чувствительных данных
 mask_sensitive() {
-    sed -E 's/(SECRET_KEY|PASSWORD|PASS|KEY|TOKEN)=[^[:space:]]+/&_MASKED/g' | \
-    sed -E 's/(password|secret|key|token)[[:space:]]*[:=][[:space:]]*[^[:space:]]+/&_MASKED/gi'
+    sed -E 's/((SECRET_KEY|PASSWORD|PASS|KEY|TOKEN|DSN)[A-Z_]*=)[^[:space:]]+/\1***MASKED***/g' | \
+    sed -E 's/((password|secret|key|token|dsn)[[:space:]]*[:=][[:space:]]*)[^[:space:]]+/\1***MASKED***/gi'
 }
 
 echo -e "${GREEN}Начинаю сбор информации с сервера ${SERVER}...${NC}"

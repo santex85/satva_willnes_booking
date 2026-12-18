@@ -66,6 +66,9 @@ Desktop.ini
 # Database backups
 *.sql
 *.sql.gz
+*.dump
+*.dump.sha256
+backups/
 
 # Server information reports (may contain sensitive data)
 server_info_*.md
@@ -73,6 +76,7 @@ server_info_*.md
 # Deployment state files (may contain paths to backups)
 deploy_state.json
 deploy_states/
+.deploy/
 
 # Coverage reports
 htmlcov/

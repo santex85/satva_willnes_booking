@@ -20,11 +20,15 @@
         <i class="bi bi-calendar2-week"></i>
         {% if managed_by_admin %}График: {{ specialist.full_name }}{% else %}Моё рабочее время{% endif %}
     </h1>
-    {% if managed_by_admin %}
-        <a class="btn btn-outline-secondary btn-sm" href="{% url 'specialists_overview' %}"><i class="bi bi-arrow-left"></i> Все специалисты</a>
-    {% else %}
-        <a class="btn btn-outline-secondary btn-sm" href="{% url 'my_schedule' %}"><i class="bi bi-clock-history"></i> Мои записи</a>
-    {% endif %}
+    <div class="d-flex flex-wrap gap-2">
+        {# Самое частое действие — сразу наверху (на телефоне форма выходных ниже недельного графика). #}
+        <a class="btn btn-primary btn-sm" href="#exception-form" id="jumpDayOff"><i class="bi bi-calendar-x"></i> Взять выходной или отпуск</a>
+        {% if managed_by_admin %}
+            <a class="btn btn-outline-secondary btn-sm" href="{% url 'specialists_overview' %}"><i class="bi bi-arrow-left"></i> Все специалисты</a>
+        {% else %}
+            <a class="btn btn-outline-secondary btn-sm" href="{% url 'my_schedule' %}"><i class="bi bi-clock-history"></i> Мои записи</a>
+        {% endif %}
+    </div>
 </div>
 
 <p class="text-body-secondary">
@@ -201,10 +205,11 @@
                     <span>{{ day.date|date:"D, d.m" }}</span>
                     <span class="text-end">
                         {% if day.availability.is_day_off %}
-                            <span class="day-off">выходной</span>
+                            <span class="day-off">{{ day.availability.label }}</span>
                         {% else %}
                             {{ day.availability.label }}
                         {% endif %}
+                        {% if day.availability.notes %}<div class="small text-body-secondary">{{ day.availability.notes|join:"; " }}</div>{% endif %}
                         {% if day.availability.special_hours %}<span class="badge text-bg-info ms-1">особые</span>{% endif %}
                         {% if day.bookings_count %}<span class="badge text-bg-primary ms-1">{{ day.bookings_count }} зап.</span>{% endif %}
                     </span>
@@ -233,6 +238,17 @@
 {% block extra_js %}
 <script>
 (function () {
+    // «Взять выходной или отпуск»: прокрутка к форме и фокус на дате.
+    var jump = document.getElementById('jumpDayOff');
+    var exceptionForm = document.getElementById('exception-form');
+    if (jump && exceptionForm) {
+        jump.addEventListener('click', function (event) {
+            event.preventDefault();
+            exceptionForm.scrollIntoView({behavior: 'smooth', block: 'start'});
+            var date = exceptionForm.querySelector('input[name="start_date"]');
+            if (date) { setTimeout(function () { date.focus({preventScroll: true}); }, 300); }
+        });
+    }
     // Выключенный день — поля времени неактивны.
     document.querySelectorAll('[data-role="day-row"]').forEach(function (row) {
         var toggle = row.querySelector('[data-role="works-toggle"]');

@@ -47,7 +47,7 @@
     </div>
 </div>
 
-{% if has_bookings %}
+{% if week_days %}
 <div class="row g-3">
     {% for day_info in week_days %}
     <div class="col-12 col-md-6 col-lg-4">
@@ -72,6 +72,12 @@
                         {{ day_info.bookings|length }}
                     </span>
                 </h5>
+                {% with av=day_info.availability %}
+                <div class="small mt-1 day-hours {% if av.is_day_off %}fw-semibold{% endif %}">
+                    {% if av.is_day_off %}<i class="bi bi-moon"></i>{% else %}<i class="bi bi-clock"></i>{% endif %}
+                    {% if av.is_day_off and av.no_schedule and not av.off_reasons %}График не задан — запись невозможна{% elif av.is_day_off %}Выходной{% if av.notes %} · {{ av.notes|join:"; " }}{% endif %}{% else %}{{ av.summary }}{% endif %}
+                </div>
+                {% endwith %}
             </div>
             <div class="card-body">
                 {% if day_info.bookings %}
@@ -106,7 +112,7 @@
                 </div>
                 {% else %}
                 <p class="text-muted text-center mb-0">
-                    <i class="bi bi-calendar-x"></i> Нет бронирований
+                    <i class="bi bi-calendar-x"></i> {% if day_info.availability.is_day_off %}Не работаю{% else %}Нет бронирований{% endif %}
                 </p>
                 {% endif %}
             </div>

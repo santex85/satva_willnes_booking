@@ -93,6 +93,17 @@
                     </div>
                     {% endif %}
 
+                    {% if unavailable_specialists %}
+                    <div class="mt-3 small" id="unavailableSpecialists">
+                        <div class="text-body-secondary mb-1"><i class="bi bi-person-dash"></i> Не принимают {{ date|date:"d.m" }}:</div>
+                        <ul class="list-unstyled mb-0">
+                            {% for item in unavailable_specialists %}
+                            <li class="text-body-secondary"><span class="fw-semibold">{{ item.specialist.full_name }}</span> — {{ item.reason }}</li>
+                            {% endfor %}
+                        </ul>
+                    </div>
+                    {% endif %}
+
                     {% if grouped_slots %}
                     <hr class="my-4">
 

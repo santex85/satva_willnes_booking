@@ -31,6 +31,11 @@ read -r -p "Введите ROLLBACK для продолжения: " answer
 NGINX_CHANGED=0
 git diff --quiet "$PREV_SHA" HEAD -- nginx/nginx.conf || NGINX_CHANGED=1
 
+# Скрипты восстановления копируются заранее: в старой версии кода их может не быть.
+TOOLS=$(mktemp -d)
+cp "$SCRIPT_DIR/lib.sh" "$SCRIPT_DIR/backup.sh" "$SCRIPT_DIR/restore.sh" "$TOOLS/"
+trap 'rm -rf "$TOOLS"' EXIT
+
 # Сначала код и образ: старый код работает и на новой схеме (миграции только добавляют).
 git reset --quiet --hard "$PREV_SHA"
 docker tag "$IMAGE:$PREV_SHA" "$IMAGE:latest"
@@ -42,7 +47,7 @@ else
 fi
 if [ -n "$WITH_DB" ]; then
     # Затем БД: restore.sh останавливает и снова запускает уже старый контейнер web.
-    "$PROJECT_DIR/scripts/restore.sh" "$WITH_DB" --yes
+    SATVA_PROJECT_DIR="$PROJECT_DIR" bash "$TOOLS/restore.sh" "$WITH_DB" --yes
 fi
 wait_healthy 30 && wait_healthy_via_nginx 10 || die "Приложение не отвечает — docker compose logs web nginx"
 mark_deployed "$PREV_SHA"

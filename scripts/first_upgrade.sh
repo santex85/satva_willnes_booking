@@ -20,7 +20,7 @@ NEW_SHA=$(git rev-parse --short HEAD)
 [ "$PREV_SHA" != "$NEW_SHA" ] || die "Сначала обновите код: git fetch origin && git merge --ff-only origin/main"
 git merge-base --is-ancestor "$PREV_SHA" HEAD || die "$PREV_SHA не предок текущей версии"
 [ -z "$(git status --porcelain --untracked-files=no)" ] || die "Есть локальные изменения отслеживаемых файлов"
-[ ! -f "$STATE_DIR/current" ] || die "Переход уже выполнен (.deploy/current есть) — используйте make deploy"
+[ "$(deployed_sha)" != "$NEW_SHA" ] || die "Эта версия уже развернута — используйте make deploy"
 
 grep -q '^DATABASE_PASSWORD=.' .env || die "В .env нет DATABASE_PASSWORD"
 grep -q '^DJANGO_SECRET_KEY=.' .env || die "В .env нет DJANGO_SECRET_KEY"
@@ -28,7 +28,7 @@ docker compose config --quiet || die "docker-compose.yml не проходит �
 require_db_up
 
 mkdir -p "$STATE_DIR"
-BACKUP_FILE=$("$PROJECT_DIR/scripts/backup.sh" "pre_upgrade_${NEW_SHA}" | tail -1)
+BACKUP_FILE=$("$SCRIPT_DIR/backup.sh" "pre_upgrade_${NEW_SHA}" | tail -1)
 ok "Бэкап: $BACKUP_FILE"
 
 RUNNING_IMAGE=$(docker inspect --format '{{.Image}}' "$(compose ps -q web)" 2>/dev/null || true)

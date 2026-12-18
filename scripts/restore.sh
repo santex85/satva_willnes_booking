@@ -38,7 +38,7 @@ compose stop web
 trap cleanup EXIT
 
 info "Бэкап текущего состояния"
-PRE=$(NO_ROTATE=1 BACKUP_COPY_CMD='' "$PROJECT_DIR/scripts/backup.sh" pre_restore | tail -1)
+PRE=$(NO_ROTATE=1 BACKUP_COPY_CMD='' "$SCRIPT_DIR/backup.sh" pre_restore | tail -1)
 ok "Текущие данные сохранены: $PRE"
 
 info "Подготовка SQL из бэкапа (БД пока не меняется)"

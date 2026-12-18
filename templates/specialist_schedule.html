@@ -36,12 +36,18 @@
 </div>
 {% endif %}
 
-<div class="alert alert-info">
-    <i class="bi bi-calendar"></i>
-    <strong>{{ total_bookings }}</strong> бронирований с {{ today|date:"d.m.Y" }} по {{ week_end|date:"d.m.Y" }}
+<div class="d-flex flex-wrap align-items-center justify-content-between gap-2 mb-3">
+    <div class="btn-group" role="group" aria-label="Неделя">
+        <a class="btn btn-outline-secondary" href="?week={{ week_offset|add:"-1" }}" aria-label="Предыдущая неделя"><i class="bi bi-chevron-left"></i></a>
+        <a class="btn btn-outline-secondary" href="?week=0">Сегодня</a>
+        <a class="btn btn-outline-secondary" href="?week={{ week_offset|add:"1" }}" aria-label="Следующая неделя"><i class="bi bi-chevron-right"></i></a>
+    </div>
+    <div class="text-body-secondary">
+        <strong>{{ total_bookings }}</strong> записей с {{ today|date:"d.m.Y" }} по {{ week_end|date:"d.m.Y" }}
+    </div>
 </div>
 
-{% if total_bookings > 0 %}
+{% if has_bookings %}
 <div class="row g-3">
     {% for day_info in week_days %}
     <div class="col-12 col-md-6 col-lg-4">
@@ -71,24 +77,30 @@
                 {% if day_info.bookings %}
                 <div class="list-group list-group-flush">
                     {% for booking in day_info.bookings %}
-                    <div class="list-group-item px-0 py-2">
-                        <div class="d-flex w-100 justify-content-between align-items-start mb-1">
-                            <h6 class="mb-0">
+                    <div class="list-group-item px-0 py-2 {% if booking.status == 'canceled' %}opacity-50{% endif %}">
+                        <div class="d-flex w-100 justify-content-between align-items-start gap-2 mb-1">
+                            <h6 class="mb-0 text-break {% if booking.status == 'canceled' %}text-decoration-line-through{% endif %}" style="min-width: 0;">
                                 <i class="bi bi-person"></i> {{ booking.guest_name }}
                                 {% if booking.guest_room_number %}
                                     <span class="badge bg-secondary ms-1">{{ booking.guest_room_number }}</span>
                                 {% endif %}
                             </h6>
-                            <small class="text-muted">
-                                <strong>{{ booking.start_time|time:"H:i" }}</strong> - {{ booking.end_time|time:"H:i" }}
+                            <small class="text-muted text-nowrap">
+                                <strong>{{ booking.start_time|time:"H:i" }}</strong> – {{ booking.service_end|time:"H:i" }}
                             </small>
                         </div>
-                        <p class="mb-1 small">
+                        <p class="mb-1 small text-break">
                             <i class="bi bi-heart-pulse"></i> {{ booking.service_variant.service.name }} - {{ booking.service_variant.name_suffix }}
                         </p>
-                        <p class="mb-0 small text-muted">
+                        <p class="mb-1 small text-muted">
                             <i class="bi bi-building"></i> {{ booking.cabinet.name }}
+                            {% if booking.status != 'confirmed' %}
+                                <span class="badge {% if booking.status == 'canceled' %}bg-danger{% elif booking.status == 'unconfirmed' %}bg-warning text-dark{% else %}bg-success{% endif %} ms-1">{{ booking.get_status_display }}</span>
+                            {% endif %}
                         </p>
+                        {% if booking.comment %}
+                        <p class="mb-0 small text-break"><i class="bi bi-chat-left-text"></i> {{ booking.comment }}</p>
+                        {% endif %}
                     </div>
                     {% endfor %}
                 </div>

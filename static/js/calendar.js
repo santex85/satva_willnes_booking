@@ -177,11 +177,18 @@
                     wrap.appendChild(container);
                     return { domNodes: [wrap] };
                 }
+                if (props.eventType === 'closure') {
+                    const titleEl = document.createElement('div');
+                    titleEl.className = 'fc-event-title';
+                    titleEl.textContent = arg.event.title + (props.reason ? ` — ${props.reason}` : '');
+                    return { domNodes: [titleEl] };
+                }
                 return null;
             },
             eventSources: eventSources,
-            slotMinTime: '08:00:00',
-            slotMaxTime: '22:00:00',
+            // Часы сетки — по графикам, особым часам и реальным броням (считает сервер).
+            slotMinTime: (document.getElementById('calendar-page') || {dataset: {}}).dataset.slotMin || '08:00:00',
+            slotMaxTime: (document.getElementById('calendar-page') || {dataset: {}}).dataset.slotMax || '22:00:00',
             slotDuration: '00:30:00',
             eventClick: function(info) {
                 info.jsEvent.preventDefault();
@@ -897,6 +904,19 @@
         const startDatetimeEl = document.getElementById('start_datetime');
         if (startDatetimeEl) startDatetimeEl.value = localDateTime;
 
+        // В виде «Месяц» время не выбрано кликом — показываем поле времени.
+        const timeRow = document.getElementById('quickTimeRow');
+        const timeInput = document.getElementById('quick_time');
+        if (timeRow && timeInput) {
+            timeRow.classList.toggle('d-none', !isMonthView);
+            timeInput.value = hours + ':' + minutes;
+            timeInput.oninput = () => {
+                if (startDatetimeEl && timeInput.value) {
+                    startDatetimeEl.value = year + '-' + month + '-' + day + 'T' + timeInput.value;
+                }
+            };
+        }
+
         const quickForm = document.getElementById('quickBookingForm');
         if (quickForm) {
             quickForm.reset();
@@ -1605,7 +1625,8 @@
             const currentMoment = calendar.getDate();
             currentDate = currentMoment;
             localStorage.setItem(VIEW_STORAGE_KEY, currentView);
-            localStorage.setItem(DATE_STORAGE_KEY, currentMoment.toISOString());
+            // Дату помним только в рамках вкладки: новый день начинается с «сегодня».
+            sessionStorage.setItem(DATE_STORAGE_KEY, currentMoment.toISOString());
         } catch (e) {
             console.warn('Unable to persist calendar view state', e);
         }
@@ -1618,7 +1639,8 @@
             if (savedView && allowedViews.includes(savedView)) {
                 currentView = savedView;
             }
-            const savedDate = localStorage.getItem(DATE_STORAGE_KEY);
+            localStorage.removeItem(DATE_STORAGE_KEY);
+            const savedDate = sessionStorage.getItem(DATE_STORAGE_KEY);
             if (savedDate) {
                 const parsedDate = new Date(savedDate);
                 if (!isNaN(parsedDate.getTime())) {
@@ -1672,8 +1694,8 @@
         cleanupModalBackdrops();
         resultModalInstance.show();
 
-        // Успех закрываем автоматически; ошибку пользователь должен успеть прочитать.
-        if (isSuccess) {
+        // Чистый успех закрываем автоматически; ошибки и предупреждения пользователь должен прочитать.
+        if (isSuccess && !/предупрежд/i.test(title || '')) {
             resultModalHideTimeout = setTimeout(() => {
                 if (resultModalInstance) {
                     resultModalInstance.hide();
@@ -1710,10 +1732,14 @@
 
                 cabinetSelect.innerHTML = '<option value="">-- Выберите кабинет (опционально) --</option>';
                 if (data.cabinets && data.cabinets.length > 0) {
+                    const labels = {busy: ' — занят', closed: ' — закрыт'};
                     data.cabinets.forEach(cabinet => {
                         const option = document.createElement('option');
                         option.value = cabinet.id;
-                        option.textContent = cabinet.name;
+                        option.textContent = cabinet.name + (labels[cabinet.status] || '');
+                        if (cabinet.note) {
+                            option.title = cabinet.note;
+                        }
                         cabinetSelect.appendChild(option);
                     });
                 } else {
@@ -1742,14 +1768,21 @@
         specialistSelect.innerHTML = '<option value="">Загрузка...</option>';
 
         // Загружаем специалистов
-        fetch(`/api/specialists-for-service/?service_variant_id=${serviceVariantId}`)
+        const whenEl = document.getElementById('start_datetime');
+        const when = whenEl && whenEl.value ? `&datetime=${encodeURIComponent(whenEl.value)}` : '';
+        fetch(`/api/specialists-for-service/?service_variant_id=${serviceVariantId}${when}`)
             .then(response => response.json())
             .then(data => {
                 specialistSelect.innerHTML = '<option value="">Выберите специалиста</option>';
                 data.forEach(specialist => {
                     const option = document.createElement('option');
                     option.value = specialist.id;
-                    option.textContent = specialist.full_name;
+                    option.textContent = specialist.full_name + (specialist.available === false ? ' — не работает' : '');
+                    if (specialist.available === false) {
+                        // В нерабочее время записать нельзя (жёсткий запрет) — сразу показываем почему.
+                        option.disabled = true;
+                        option.title = specialist.reason || '';
+                    }
                     specialistSelect.appendChild(option);
                 });
                 

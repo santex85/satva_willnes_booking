@@ -18,9 +18,9 @@ class ErrorLoggingMiddleware:
     def __call__(self, request):
         response = self.get_response(request)
         
-        # Логируем HTTP ответы с кодами >= 400
+        # Логируем ответы-ошибки: 5xx — warning, 4xx (ожидаемые отказы) — info.
         if response.status_code >= 400:
-            logger.warning(
+            (logger.warning if response.status_code >= 500 else logger.info)(
                 f"HTTP {response.status_code}: {request.method} {request.path}",
                 extra={
                     'status_code': response.status_code,
@@ -34,8 +34,19 @@ class ErrorLoggingMiddleware:
 
     def process_exception(self, request, exception):
         """
-        Обработка исключений с логированием
+        Ожидаемые отказы (нет доступа, не найдено) — не ошибки сервера: без трейсбэка в журнале
+        и с правильным кодом для API. Остальное — ERROR с трейсбэком и 500.
         """
+        from django.http import Http404
+
+        if isinstance(exception, (PermissionDenied, Http404)):
+            logger.info(f"{type(exception).__name__} in {request.method} {request.path}")
+            if request.path.startswith('/api/'):
+                if isinstance(exception, Http404):
+                    return JsonResponse({'error': 'Не найдено'}, status=404)
+                return JsonResponse({'error': 'Доступ запрещён'}, status=403)
+            return None
+
         logger.error(
             f"Exception in {request.method} {request.path}: {exception}",
             exc_info=True,
@@ -45,20 +56,7 @@ class ErrorLoggingMiddleware:
                 'method': request.method,
             }
         )
-        
-        # Для API запросов возвращаем JSON
         if request.path.startswith('/api/'):
-            if isinstance(exception, PermissionDenied):
-                return JsonResponse(
-                    {'error': 'Доступ запрещён'},
-                    status=403
-                )
-            return JsonResponse(
-                {'error': 'Внутренняя ошибка сервера'},
-                status=500
-            )
-        
+            return JsonResponse({'error': 'Внутренняя ошибка сервера'}, status=500)
         # Для остальных - пропускаем дальше (Django покажет 500.html)
         return None
-
-

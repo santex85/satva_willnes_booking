@@ -216,6 +216,13 @@ def index_view(request):
         return redirect('calendar')
     if is_specialist_user(request.user):
         return redirect('my_schedule')
+    from .permissions import pending_profile
+    if pending_profile(request.user):
+        return render(request, 'booking/no_role.html', {
+            'title': 'Заявка ожидает подтверждения',
+            'message': 'Администратор салона проверит заявку, назначит услуги и график. '
+                       'После этого здесь появятся ваши записи.',
+        })
     return render(request, 'booking/no_role.html')
 
 
@@ -336,7 +343,7 @@ def specialists_overview_view(request):
     week_days = [(d.weekday(), d) for d in dates]
 
     specialists = (
-        SpecialistProfile.objects
+        SpecialistProfile.objects.active()  # заявки и отключённые — в разделе «Сотрудники»
         .select_related('user')
         .prefetch_related('services_can_perform', 'schedules')
         .order_by('full_name')
@@ -383,6 +390,12 @@ def my_schedule_view(request):
     Страница графика для специалистов - показываем бронирования на неделю.
     """
     specialist = SpecialistProfile.objects.filter(user=request.user).first()
+    if specialist is not None and specialist.status == SpecialistProfile.STATUS_PENDING:
+        return render(request, 'booking/no_role.html', {
+            'title': 'Заявка ожидает подтверждения',
+            'message': 'Администратор салона проверит заявку, назначит услуги и график. '
+                       'После этого здесь появятся ваши записи.',
+        })
     if specialist is None:
         return render(request, 'booking/no_role.html', {
             'title': 'У вас нет профиля специалиста',
@@ -610,7 +623,7 @@ def specialist_resources_view(request):
     """
     Возвращает список специалистов как ресурсы для FullCalendar.
     """
-    specialists = SpecialistProfile.objects.all()
+    specialists = SpecialistProfile.objects.exclude(status=SpecialistProfile.STATUS_PENDING).order_by('full_name')
     resources = [{'id': s.id, 'title': s.full_name} for s in specialists]
     return JsonResponse(resources, safe=False)
 
@@ -638,8 +651,8 @@ def get_specialists_for_service_view(request):
     if not str(service_variant_id).isdigit():
         return JsonResponse({'error': 'Неверный ID варианта услуги'}, status=400)
     service_variant = get_object_or_404(ServiceVariant, id=service_variant_id)
-    specialists = (SpecialistProfile.objects
-                   .filter(services_can_perform=service_variant.service, user__is_active=True)
+    specialists = (SpecialistProfile.objects.active()
+                   .filter(services_can_perform=service_variant.service)
                    .order_by('full_name'))
     start = None
     datetime_str = request.GET.get('datetime')
@@ -2226,12 +2239,17 @@ def specialist_register_view(request):
                 )
                 specialist_group, _ = Group.objects.get_or_create(name='Specialist')
                 user.groups.add(specialist_group)
-                SpecialistProfile.objects.create(
+                profile = SpecialistProfile.objects.create(
                     user=user,
-                    full_name=form.cleaned_data['full_name']
+                    full_name=form.cleaned_data['full_name'],
+                    status=SpecialistProfile.STATUS_PENDING,
                 )
-            
-            messages.success(request, 'Регистрация успешна! Теперь вы можете войти в систему.')
+                from .staff_service import notify_admins_about_registration
+                notify_admins_about_registration(
+                    profile, request.build_absolute_uri(reverse('staff_list') + '?status=pending'))
+
+            messages.success(request, 'Заявка отправлена. Войдите в систему: после подтверждения '
+                                      'администратором вам станут доступны записи и график.')
             return redirect('login')
     else:
         form = SpecialistRegistrationForm()

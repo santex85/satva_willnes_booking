@@ -78,9 +78,14 @@ class SpecialistScheduleExceptionInline(_ReadOnlyInlineMixin, admin.TabularInlin
 
 @admin.register(SpecialistProfile)
 class SpecialistProfileAdmin(admin.ModelAdmin):
-    list_display = ('full_name', 'user', 'schedule_link')
+    """Резерв для владельца. Обычная работа с сотрудниками — раздел «Сотрудники» (/staff/)."""
+    list_display = ('full_name', 'user', 'status', 'schedule_link')
+    list_filter = ('status',)
+    search_fields = ('full_name', 'user__username', 'user__email')
+    autocomplete_fields = ('user',)
     filter_horizontal = ('services_can_perform',)
-    readonly_fields = ('schedule_link',)
+    # Статус меняется в разделе «Сотрудники» (одобрение, роль): там проверяются будущие записи.
+    readonly_fields = ('status', 'schedule_link')
     inlines = [SpecialistScheduleInline, SpecialistScheduleExceptionInline]
 
     @admin.display(description='График работы')

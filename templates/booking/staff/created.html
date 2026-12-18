@@ -1,0 +1,40 @@
+{% extends 'base.html' %}
+{% block title %}Сотрудник создан{% endblock %}
+
+{% block content %}
+<div class="row justify-content-center">
+    <div class="col-12 col-md-9 col-lg-7">
+        <div class="alert alert-success">
+            <h1 class="h5"><i class="bi bi-check-circle"></i> Сотрудник «{{ created.profile.full_name|default:created.user.first_name }}» создан</h1>
+            {% if created.profile %}
+                <p class="mb-0">Услуг: {{ created.profile.services_can_perform.count }}.
+                {% if created.profile.schedules.exists %}График задан по шаблону.{% else %}<strong>График не задан</strong> — пока к специалисту нельзя записать гостей.{% endif %}</p>
+            {% endif %}
+        </div>
+
+        <div class="card mb-3"><div class="card-body">
+            <h2 class="h6">Данные для входа</h2>
+            <dl class="row mb-0">
+                <dt class="col-4">Адрес</dt><dd class="col-8"><code>{{ login_url }}</code></dd>
+                <dt class="col-4">Логин</dt><dd class="col-8"><code>{{ created.user.username }}</code></dd>
+                {% if created.generated_password %}
+                <dt class="col-4">Временный пароль</dt><dd class="col-8"><code class="fs-5">{{ created.generated_password }}</code></dd>
+                {% endif %}
+            </dl>
+            {% if created.generated_password %}
+            <div class="form-text mt-2"><i class="bi bi-eye-slash"></i> Пароль показан один раз. Передайте его сотруднику лично;
+                сменить пароль он может в меню «Сменить пароль».</div>
+            {% endif %}
+        </div></div>
+
+        <div class="d-flex flex-wrap gap-2">
+            {% if created.profile %}
+            <a class="btn btn-primary" href="{% url 'specialist_working_hours' created.profile.pk %}"><i class="bi bi-calendar2-week"></i> Настроить график</a>
+            {% endif %}
+            <a class="btn btn-outline-primary" href="{% url 'staff_detail' created.user.pk %}">Карточка сотрудника</a>
+            <a class="btn btn-outline-secondary" href="{% url 'staff_create' %}"><i class="bi bi-person-plus"></i> Добавить ещё</a>
+            <a class="btn btn-outline-secondary" href="{% url 'staff_list' %}">Все сотрудники</a>
+        </div>
+    </div>
+</div>
+{% endblock %}

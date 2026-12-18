@@ -29,10 +29,17 @@ def is_staff_user(user):
 
 
 def is_specialist_user(user):
-    """Специалист — у пользователя есть профиль специалиста."""
+    """Специалист — у пользователя есть активный профиль (заявка до одобрения и отключённый — нет)."""
     if not user or not user.is_authenticated:
         return False
-    return SpecialistProfile.objects.filter(user=user).exists()
+    return SpecialistProfile.objects.filter(user=user, status=SpecialistProfile.STATUS_ACTIVE).exists()
+
+
+def pending_profile(user):
+    """Профиль-заявка пользователя, ожидающая подтверждения администратором, или None."""
+    if not user or not user.is_authenticated:
+        return None
+    return SpecialistProfile.objects.filter(user=user, status=SpecialistProfile.STATUS_PENDING).first()
 
 
 def has_role(user):

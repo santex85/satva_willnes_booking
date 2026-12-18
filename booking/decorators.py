@@ -43,7 +43,20 @@ def group_required(*group_names):
 
 # Готовые декораторы для удобства
 admin_required = group_required('Admin', 'SuperAdmin')
-specialist_required = group_required('Specialist')
+
+
+def specialist_required(view_func):
+    """Специалист — по активному профилю (как в API), а не по группе: группа и профиль могли разойтись."""
+    from .permissions import is_specialist_user
+
+    def wrapper(request, *args, **kwargs):
+        if not request.user.is_authenticated:
+            return redirect_to_login(request.path)
+        if not is_specialist_user(request.user):
+            raise PermissionDenied
+        return view_func(request, *args, **kwargs)
+    return wrapper
+
 def staff_required(view_func):
     """
     Раньше требовал is_staff. Теперь ролей две — Админ и Специалист, и всё, что делал «staff»

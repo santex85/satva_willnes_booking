@@ -124,8 +124,23 @@ class ServiceVariant(models.Model):
         return f"{self.service.name} - {self.name_suffix}"
 
 
+class SpecialistProfileQuerySet(models.QuerySet):
+    def active(self):
+        """Работающие специалисты: профиль активен и вход не отключён."""
+        return self.filter(status=SpecialistProfile.STATUS_ACTIVE, user__is_active=True)
+
+
 class SpecialistProfile(models.Model):
     """Профиль специалиста"""
+    STATUS_PENDING = 'pending'
+    STATUS_ACTIVE = 'active'
+    STATUS_INACTIVE = 'inactive'
+    STATUS_CHOICES = [
+        (STATUS_PENDING, 'Заявка'),
+        (STATUS_ACTIVE, 'Работает'),
+        (STATUS_INACTIVE, 'Отключён'),
+    ]
+
     user = models.OneToOneField(
         User,
         on_delete=models.CASCADE,
@@ -135,9 +150,18 @@ class SpecialistProfile(models.Model):
     full_name = models.CharField(max_length=200, verbose_name='Полное имя')
     services_can_perform = models.ManyToManyField(
         Service,
+        blank=True,
         help_text="Какие услуги может выполнять этот специалист.",
         verbose_name='Может выполнять услуги'
     )
+    # db_default: все существующие профили (и вставки старым кодом при откате) — «Работает».
+    status = models.CharField(
+        max_length=10, choices=STATUS_CHOICES, default=STATUS_ACTIVE, db_default=STATUS_ACTIVE,
+        verbose_name='Статус',
+        help_text='Заявка — зарегистрировался сам и ждёт подтверждения; Отключён — уволен или не работает.',
+    )
+
+    objects = SpecialistProfileQuerySet.as_manager()
 
     class Meta:
         verbose_name = 'Профиль специалиста'

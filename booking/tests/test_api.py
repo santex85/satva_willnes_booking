@@ -3,7 +3,6 @@ import pytest
 from rest_framework.test import APIClient
 
 from booking.models import UserApiKey
-from booking.tests.utils import known_bug
 
 FEED = '/api/v1/calendar-feed/?start=2026-01-01T00:00:00Z&end=2030-01-01T00:00:00Z'
 
@@ -80,7 +79,9 @@ class TestJwt:
         assert again.status_code == 401
 
 
-@known_bug('STAFF-18/API-5', 'POST /api/v1/specialists/ падает с 500 (IntegrityError user_id)')
 def test_admin_can_create_specialist_via_api(api_admin, service):
-    response = api_admin.post('/api/v1/specialists/', {'full_name': 'Новый Мастер'}, format='json')
-    assert response.status_code in (201, 400)
+    """STAFF-18/API-5: раньше POST /specialists/ падал с 500. Теперь сотрудник создаётся через /staff/."""
+    assert api_admin.post('/api/v1/specialists/', {'full_name': 'Новый Мастер'}, format='json').status_code == 405
+    response = api_admin.post('/api/v1/staff/', {'full_name': 'Новый Мастер', 'username': 'new.master',
+                                                 'service_ids': [service.pk]}, format='json')
+    assert response.status_code == 201

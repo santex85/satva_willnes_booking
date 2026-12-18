@@ -28,12 +28,14 @@ from .schedule_service import (
 def _resolve_specialist(request, specialist_id):
     """Свой график — специалисту; чужой — только администратору."""
     if specialist_id is None:
-        profile = SpecialistProfile.objects.filter(user=request.user).first()
+        profile = SpecialistProfile.objects.filter(
+            user=request.user, status=SpecialistProfile.STATUS_ACTIVE).first()
         if profile is None:
             raise PermissionDenied('Страница доступна специалистам')
         return profile, False
     if not is_admin_user(request.user):
-        own = SpecialistProfile.objects.filter(user=request.user, pk=specialist_id).exists()
+        own = SpecialistProfile.objects.filter(
+            user=request.user, pk=specialist_id, status=SpecialistProfile.STATUS_ACTIVE).exists()
         if not own:
             raise PermissionDenied
         return get_object_or_404(SpecialistProfile, pk=specialist_id), False

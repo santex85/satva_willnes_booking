@@ -1,22 +1,26 @@
 #!/bin/bash
 set -e
 
-echo "Waiting for database..."
-while ! nc -z db 5432; do
-  sleep 0.1
+DB_HOST="${DATABASE_HOST:-db}"
+DB_PORT="${DATABASE_PORT:-5432}"
+echo "Waiting for database ${DB_HOST}:${DB_PORT}..."
+for _ in $(seq 1 120); do
+  nc -z "$DB_HOST" "$DB_PORT" && break
+  sleep 0.5
 done
-echo "Database is ready!"
 
-echo "Running migrations..."
-echo "Note: Migration 0011_add_guest_model may take several minutes on large databases"
-python manage.py migrate --noinput
+# Миграции НЕ выполняются при старте контейнера: их запускает scripts/deploy.sh отдельным шагом
+# после бэкапа. RUN_MIGRATIONS=1 — для первого запуска на пустой БД.
+if [ "${RUN_MIGRATIONS:-0}" = "1" ]; then
+  echo "Running migrations..."
+  python manage.py migrate --noinput
+fi
 
-echo "Collecting static files..."
-python manage.py collectstatic --noinput --clear
+# Без --clear: файлы прошлой версии (со старыми хешами) остаются, открытые страницы не ломаются.
+if [ "${SKIP_COLLECTSTATIC:-0}" != "1" ]; then
+  echo "Collecting static files..."
+  python manage.py collectstatic --noinput >/dev/null
+fi
 
-echo "Creating log directory..."
 mkdir -p logs
-
-echo "Starting Gunicorn..."
 exec "$@"
-

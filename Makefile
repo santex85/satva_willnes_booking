@@ -1,4 +1,7 @@
-.PHONY: help build up down restart logs shell migrate createsuperuser collectstatic backup backup-safe restore restore-safe deploy deploy-full deploy-safe deploy-remote health-check dev-venv dev-up dev-down dev-migrate dev-seed dev-run dev-reset dev-audit lint test test-cov test-e2e
+SHELL := /bin/bash
+.SHELLFLAGS := -eu -o pipefail -c
+
+.PHONY: help build up down restart logs logs-web logs-db logs-nginx shell shell-db migrate makemigrations createsuperuser collectstatic shell-django test status backup backup-safe restore restore-safe deploy deploy-full deploy-safe update rollback-quick rollback-info health-check clean rebuild stats deploy-remote dev-venv dev-up dev-down dev-migrate dev-seed dev-run dev-reset dev-audit lint test-cov test-e2e
 
 help: ## Показать эту справку
 	@echo "Доступные команды:"
@@ -55,121 +58,46 @@ test: ## Запустить автотесты локально (pytest, отд�
 status: ## Показать статус контейнеров
 	docker compose ps
 
-backup: ## Создать резервную копию базы данных
-	@mkdir -p backups
-	@docker compose exec -T db pg_dump -U postgres satva_wellness_booking | gzip > backups/db_$$(date +%Y%m%d_%H%M%S).sql.gz
-	@echo "Backup created in backups/"
+backup: ## Бэкап БД (pg_dump -Fc с проверкой, ротация; scripts/backup.sh)
+	./scripts/backup.sh
 
-backup-safe: ## Создать резервную копию с проверкой целостности
-	@./scripts/backup_db.sh --verify
+backup-safe: backup ## То же, что backup (оставлено для совместимости)
 
-restore: ## Восстановить базу данных из бэкапа (использовать: make restore FILE=backups/db_20240101_120000.sql.gz)
-	@if [ -z "$(FILE)" ]; then \
-		echo "Usage: make restore FILE=backups/db_YYYYMMDD_HHMMSS.sql.gz"; \
-		exit 1; \
-	fi
-	@if [[ "$(FILE)" == *.gz ]]; then \
-		gunzip -c $(FILE) | docker compose exec -T db psql -U postgres satva_wellness_booking; \
-	else \
-		docker compose exec -T db psql -U postgres satva_wellness_booking < $(FILE); \
-	fi
-	@echo "Database restored from $(FILE)"
+restore: ## Восстановить БД из бэкапа: make restore FILE=backups/db_....dump (с подтверждением)
+	@test -n "$(FILE)" || (echo "Usage: make restore FILE=backups/db_....dump"; exit 1)
+	./scripts/restore.sh "$(FILE)"
 
-restore-safe: ## Безопасное восстановление базы данных (использовать: make restore-safe FILE=backups/db_20240101_120000.sql.gz)
-	@if [ -z "$(FILE)" ]; then \
-		echo "Usage: make restore-safe FILE=backups/db_YYYYMMDD_HHMMSS.sql.gz"; \
-		exit 1; \
-	fi
-	@./scripts/restore_db.sh $(FILE)
+restore-safe: restore ## То же, что restore
 
-clean: ## Очистить неиспользуемые Docker ресурсы
+deploy: ## Безопасный деплой origin/main: бэкап, миграции до переключения, /healthz, авто-откат
+	./scripts/deploy.sh
+
+deploy-full: deploy ## То же, что deploy
+deploy-safe: deploy ## То же, что deploy
+update: deploy ## То же, что deploy
+
+rollback-quick: ## Откат на версию до последнего деплоя (БД не трогается)
+	./scripts/rollback.sh
+
+rollback-info: ## История деплоев
+	@tail -n 10 .deploy/history 2>/dev/null || echo "Деплоев через scripts/deploy.sh ещё не было"
+
+health-check: ## Проверка приложения (/healthz: БД и миграции)
+	@docker compose exec -T web python -c "import urllib.request;print(urllib.request.urlopen(urllib.request.Request('http://127.0.0.1:8000/healthz',headers={'Host':'localhost'}),timeout=10).read().decode())"
+
+clean: ## Очистить неиспользуемые Docker ресурсы (volumes НЕ трогаются)
 	docker system prune -f
 
-clean-all: ## Остановить контейнеры и удалить volumes (ОСТОРОЖНО: удалит данные!)
-	docker compose down -v
-	docker system prune -af
-
-rebuild: ## Пересобрать образы без кэша и перезапустить
-	docker compose build --no-cache
-	docker compose up -d
-
-update: ## Обновить код и перезапустить (git pull + rebuild)
-	git pull origin main
-	docker compose build
-	docker compose up -d
-	docker compose exec web python manage.py migrate
-	docker compose exec web python manage.py collectstatic --noinput
-
-deploy: ## Деплой: собрать web, миграции, статика, перезапуск и логи
-	@echo "🚀 Начинаем деплой..."
-	@echo "📦 Сборка образа web..."
+rebuild: ## Пересобрать образ web и перезапустить (без миграций; для деплоя используйте make deploy)
 	docker compose build web
-	@echo "🗄️  Применение миграций..."
-	docker compose exec web python manage.py migrate
-	@echo "📁 Сборка статических файлов..."
-	docker compose exec web python manage.py collectstatic --noinput
-	@echo "🔄 Перезапуск контейнеров..."
-	docker compose up -d
-	@echo "📊 Статус контейнеров:"
-	docker compose ps
-	@echo "📋 Последние 50 строк логов web:"
-	docker compose logs --tail=50 web
-	@echo "✅ Деплой завершен!"
-
-deploy-full: ## Полный деплой: git pull + deploy
-	@echo "🔄 Обновление кода из git..."
-	git pull origin main
-	@echo "🚀 Начинаем деплой..."
-	@echo "📦 Сборка образа web..."
-	docker compose build web
-	@echo "🗄️  Применение миграций..."
-	docker compose exec web python manage.py migrate
-	@echo "📁 Сборка статических файлов..."
-	docker compose exec web python manage.py collectstatic --noinput
-	@echo "🔄 Перезапуск контейнеров..."
-	docker compose up -d
-	@echo "📊 Статус контейнеров:"
-	docker compose ps
-	@echo "📋 Последние 50 строк логов web:"
-	docker compose logs --tail=50 web
-	@echo "✅ Деплой завершен!"
+	docker compose up -d --no-deps web
 
 stats: ## Показать использование ресурсов контейнерами
 	docker stats
 
-deploy-safe: ## Безопасный деплой с автоматическим бэкапом и проверками
-	@./scripts/deploy_safe.sh
-
-deploy-safe-dry: ## Безопасный деплой в режиме проверки (без реальных изменений)
-	@./scripts/deploy_safe.sh --dry-run
-
-deploy-safe-interactive: ## Безопасный деплой с подтверждением каждого шага
-	@./scripts/deploy_safe.sh --interactive
-
-deploy-remote: ## Удаленный деплой на сервере через SSH (использовать: make deploy-remote SSH_KEY=~/.ssh/id_rsa SERVER=root@188.166.240.56)
-	@if [ -z "$(SSH_KEY)" ] || [ -z "$(SERVER)" ]; then \
-		echo "Usage: make deploy-remote SSH_KEY=~/.ssh/id_rsa SERVER=root@188.166.240.56"; \
-		exit 1; \
-	fi
-	@./scripts/deploy_remote.sh $(SSH_KEY) $(SERVER)
-
-health-check: ## Проверка работоспособности приложения
-	@./scripts/health_check.sh
-
-health-check-verbose: ## Проверка работоспособности с подробным выводом
-	@./scripts/health_check.sh --verbose
-
-test-deploy: ## Тестирование скриптов деплоя (безопасно, без изменений)
-	@./scripts/test_deploy.sh
-
-test-deploy-full: ## Полное тестирование скриптов деплоя (включая проверку функций)
-	@./scripts/test_deploy.sh --full
-
-rollback-quick: ## Быстрый откат к предыдущему состоянию (после деплоя)
-	@./scripts/rollback_quick.sh
-
-rollback-info: ## Показать информацию о последнем деплое
-	@./scripts/rollback_quick.sh --info
+deploy-remote: ## Деплой на сервере по SSH: make deploy-remote SERVER=root@host [SSH_KEY=~/.ssh/id_ed25519]
+	@test -n "$(SERVER)" || (echo "Usage: make deploy-remote SERVER=root@host"; exit 1)
+	ssh $(if $(SSH_KEY),-i $(SSH_KEY)) $(SERVER) 'cd /opt/satva_willnes_booking && ./scripts/deploy.sh'
 
 # ---------------------------------------------------------------------------
 # Локальная разработка и тесты (не трогают прод и локальную БД на 5432)

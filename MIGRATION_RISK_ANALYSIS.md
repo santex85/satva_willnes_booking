@@ -162,7 +162,7 @@ python manage.py migrate booking 0010_bookinglog
 
 ### 🎯 Рекомендация:
 **Можно безопасно применять на dev сервере** при условии:
-1. Создания бэкапа перед миграцией (например `make backup-safe` или через `deploy_safe.sh` — см. [DEPLOYMENT.md](DEPLOYMENT.md))
+1. Создания бэкапа перед миграцией (`make backup`; `make deploy` делает его автоматически — см. [DEPLOYMENT.md](DEPLOYMENT.md))
 2. Проверки результатов после миграции
 3. Тестирования основных функций
 

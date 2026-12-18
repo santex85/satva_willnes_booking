@@ -218,6 +218,43 @@ def index_view(request):
     return render(request, 'booking/no_role.html')
 
 
+def _calendar_hours(settings_obj):
+    """
+    Часы сетки календаря: от самого раннего до самого позднего из часов работы салона,
+    графиков специалистов, особых часов и реальных броней ±60 дней (раньше было жёстко 08–22,
+    и ранние/поздние брони пропадали из вида).
+    """
+    from django.db.models import Max, Min
+
+    from .models import SpecialistScheduleException
+
+    def as_time(value):
+        return datetime.time.fromisoformat(value) if isinstance(value, str) else value
+
+    starts = [as_time(settings_obj.spa_open_time)] if settings_obj.spa_open_time else []
+    ends = [as_time(settings_obj.spa_close_time)] if settings_obj.spa_close_time else []
+    agg = SpecialistSchedule.objects.aggregate(lo=Min('start_time'), hi=Max('end_time'))
+    starts.append(agg['lo'])
+    ends.append(agg['hi'])
+    today = timezone.localdate()
+    agg = SpecialistScheduleException.objects.filter(kind='hours', end_date__gte=today).aggregate(
+        lo=Min('start_time'), hi=Max('end_time'))
+    starts.append(agg['lo'])
+    ends.append(agg['hi'])
+    window = Booking.objects.filter(start_time__date__gte=today - datetime.timedelta(days=60),
+                                    start_time__date__lte=today + datetime.timedelta(days=60))
+    for booking_start, booking_end in window.values_list('start_time', 'end_time'):
+        starts.append(timezone.localtime(booking_start).time())
+        local_end = timezone.localtime(booking_end)
+        ends.append(local_end.time() if local_end.date() == timezone.localtime(booking_start).date()
+                    else datetime.time(23, 59))
+    lo = min((t for t in starts if t), default=datetime.time(8, 0))
+    hi = max((t for t in ends if t), default=datetime.time(22, 0))
+    lo_hour = max(0, min(lo.hour, 8))
+    hi_hour = min(24, max(hi.hour + (1 if hi.minute else 0), 20))
+    return f'{lo_hour:02d}:00:00', f'{hi_hour:02d}:00:00'
+
+
 @login_required
 def calendar_view(request):
     """
@@ -263,8 +300,11 @@ def calendar_view(request):
 
     settings_obj = SystemSettings.get_solo()
     copy_shortcuts_enabled = getattr(settings_obj, 'enable_booking_copy_shortcuts', True)
+    slot_min_time, slot_max_time = _calendar_hours(settings_obj)
 
     return render(request, 'calendar.html', {
+        'slot_min_time': slot_min_time,
+        'slot_max_time': slot_max_time,
         'quick_form': quick_form,
         'service_groups': service_groups,
         'cabinets_with_colors': cabinets_with_colors,
@@ -348,43 +388,36 @@ def my_schedule_view(request):
             'message': 'Страница «Мои записи» доступна специалистам. Обратитесь к администратору, '
                        'если вы проводите процедуры.',
         })
-    today = timezone.localdate()
-    
-    # Получаем бронирования на неделю вперед (7 дней)
+    try:
+        week_offset = max(-52, min(52, int(request.GET.get('week', 0))))
+    except (TypeError, ValueError):
+        week_offset = 0
+    today = timezone.localdate() + datetime.timedelta(weeks=week_offset)
     week_end = today + datetime.timedelta(days=6)
-    
-    # Получаем все бронирования на неделю (любой статус)
-    bookings = Booking.objects.filter(
-        specialist=specialist,
-        start_time__date__range=[today, week_end]
-    ).order_by('start_time')
-    
-    # Группируем бронирования по дням
+
+    bookings = (Booking.objects.filter(specialist=specialist, start_time__date__range=[today, week_end])
+                .select_related('service_variant__service', 'cabinet').order_by('start_time'))
+
     bookings_by_date = {}
     for booking in bookings:
-        booking_date = timezone.localtime(booking.start_time).date()
-        if booking_date not in bookings_by_date:
-            bookings_by_date[booking_date] = []
-        bookings_by_date[booking_date].append(booking)
-    
-    # Создаем список дней недели с бронированиями
+        # Конец услуги без уборки — то, что важно специалисту.
+        booking.service_end = booking.start_time + datetime.timedelta(minutes=booking.service_variant.duration_minutes)
+        bookings_by_date.setdefault(timezone.localtime(booking.start_time).date(), []).append(booking)
+
+    real_today = timezone.localdate()
     week_days = []
     for i in range(7):
         day = today + datetime.timedelta(days=i)
-        day_bookings = bookings_by_date.get(day, [])
-        week_days.append({
-            'date': day,
-            'bookings': day_bookings,
-            'is_today': day == today
-        })
-    
-    # Подсчитываем общее количество бронирований
-    total_bookings = bookings.count()
-    
+        week_days.append({'date': day, 'bookings': bookings_by_date.get(day, []), 'is_today': day == real_today})
+
+    total_bookings = sum(1 for b in bookings if b.status != 'canceled')
+
     # Получаем все услуги, которые может выполнять специалист
     services = specialist.services_can_perform.all().order_by('name')
     
     return render(request, 'specialist_schedule.html', {
+        'week_offset': week_offset,
+        'has_bookings': bool(bookings_by_date),
         'week_days': week_days,
         'today': today,
         'week_end': week_end,
@@ -601,15 +634,30 @@ def get_specialists_for_service_view(request):
     if not service_variant_id:
         return JsonResponse({'error': 'Не указан ID варианта услуги'}, status=400)
     
-    try:
-        service_variant = get_object_or_404(ServiceVariant, id=service_variant_id)
-        specialists = SpecialistProfile.objects.filter(
-            services_can_perform=service_variant.service
-        ).values('id', 'full_name')
-        
-        return JsonResponse(list(specialists), safe=False)
-    except ServiceVariant.DoesNotExist:
-        return JsonResponse({'error': 'Вариант услуги не найден'}, status=404)
+    if not str(service_variant_id).isdigit():
+        return JsonResponse({'error': 'Неверный ID варианта услуги'}, status=400)
+    service_variant = get_object_or_404(ServiceVariant, id=service_variant_id)
+    specialists = (SpecialistProfile.objects
+                   .filter(services_can_perform=service_variant.service, user__is_active=True)
+                   .order_by('full_name'))
+    start = None
+    datetime_str = request.GET.get('datetime')
+    if datetime_str:
+        try:
+            start = timezone.make_aware(datetime.datetime.strptime(datetime_str[:16], '%Y-%m-%dT%H:%M'))
+        except ValueError:
+            start = None
+    result = []
+    for specialist in specialists:
+        item = {'id': specialist.id, 'full_name': specialist.full_name, 'available': True, 'reason': ''}
+        if start is not None:
+            reason = unavailability_reason(specialist, start, service_variant.duration_minutes)
+            if reason:
+                item.update(available=False, reason=reason)
+        result.append(item)
+    # Сначала доступные в выбранное время.
+    result.sort(key=lambda item: (not item['available'], item['full_name']))
+    return JsonResponse(result, safe=False)
 
 
 @admin_required
@@ -658,8 +706,20 @@ def get_available_cabinets_view(request):
             is_active=True
         ).order_by('name')
         
-        # Возвращаем все подходящие кабинеты без проверки доступности
-        cabinets_data = [{'id': cab.id, 'name': cab.name} for cab in valid_cabinets]
+        # Статус каждого кабинета в это время: свободен / занят / закрыт (занятый можно выбрать,
+        # но сохранение потребует подтверждения конфликта).
+        exclude = [int(exclude_booking_id)] if str(exclude_booking_id or '').isdigit() else []
+        cabinets_data = []
+        for cab in valid_cabinets:
+            problems = slot_conflicts(start_datetime, service_variant, None, cab, exclude_ids=exclude)
+            status_value = 'free'
+            if any('закрыт' in p or 'отключён' in p for p in problems):
+                status_value = 'closed'
+            elif problems:
+                status_value = 'busy'
+            cabinets_data.append({'id': cab.id, 'name': cab.name, 'status': status_value,
+                                  'note': ' '.join(problems)})
+        cabinets_data.sort(key=lambda item: item['status'] != 'free')
         
         if not cabinets_data:
             logger.warning(f"No suitable cabinets for service {service_variant_id}")

@@ -18,7 +18,7 @@
                     </p>
                 </div>
 
-                <form method="POST" action="{% url 'create_booking' %}">
+                <form method="POST" action="{% url 'create_booking' %}" id="slotBookingForm">
                     {% csrf_token %}
 
                     <!-- Скрытые поля -->
@@ -48,7 +48,7 @@
                                 <div class="accordion-body">
                                     <div class="row g-2 g-md-3">
                                         {% for slot in group.slots %}
-                                        <div class="col-12 col-sm-6 col-md-4 mb-2 mb-md-3">
+                                        <div class="col-6 col-sm-4 col-lg-3 mb-2 mb-md-3">
                                             <div class="form-check">
                                                 <input class="form-check-input slot-radio" type="radio" name="selected_slot"
                                                        id="slot_{{ group.specialist.id }}_{{ forloop.counter }}"
@@ -71,7 +71,7 @@
                                             <!-- Выбор кабинета для этого слота -->
                                             <div class="cabinet-selection mt-2" data-slot-id="slot_{{ group.specialist.id }}_{{ forloop.counter }}" style="display: none;">
                                                 <label class="form-label small"><i class="bi bi-building"></i> Выберите кабинет:</label>
-                                                <select class="form-select form-select-sm cabinet-select" data-slot-id="slot_{{ group.specialist.id }}_{{ forloop.counter }}" required>
+                                                <select class="form-select form-select-sm cabinet-select" data-slot-id="slot_{{ group.specialist.id }}_{{ forloop.counter }}">
                                                     <option value="">-- Выберите кабинет --</option>
                                                     {% for cabinet in slot.available_cabinets %}
                                                     <option value="{{ cabinet.id }}">{{ cabinet.name }}</option>

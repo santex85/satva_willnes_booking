@@ -22,12 +22,15 @@ def test_login_form_and_redirect_to_my_schedule(page, live_server, specialist):
 
 
 def test_admin_sees_booking_in_calendar(page, live_server, login_as, admin_user, booking):
+    errors = []
+    page.on('pageerror', lambda exc: errors.append(str(exc)))
     login_as(admin_user)
     page.goto(f'{live_server.url}/calendar/')
     page.evaluate('localStorage.clear()')
     page.reload()
     page.locator('#calendar-next-btn').click()  # бронь на завтра
     expect(page.locator('.fc-event').filter(has_text='Иванов Пётр').first).to_be_visible()
+    assert not errors, errors  # JS календаря без ошибок
 
 
 def test_admin_creates_booking_from_calendar_slot(page, live_server, login_as, admin_user,
@@ -98,17 +101,13 @@ def test_specialist_sets_day_off_and_reception_cannot_book(page, live_server, lo
     modal = admin_page.locator('#quickBookingModal')
     expect(modal).to_be_visible()
     modal.locator('#service_variant').select_option(str(variant.pk))
-    expect(modal.locator(f'#specialist option[value="{specialist.pk}"]')).to_have_count(1)
-    modal.locator('#specialist').select_option(str(specialist.pk))
-    modal.locator('#guest_name').fill('Гость В Выходной')
-    modal.locator('#quickBookingForm .modal-footer button[type=submit]').click()
-
-    error = modal.locator('#quickBookingError')
-    expect(error).to_be_visible()
-    expect(error).to_contain_text('не работает')
-    expect(error).to_contain_text('отпуск')
-    expect(modal.locator('#guest_name')).to_have_value('Гость В Выходной')  # данные не потеряны
-    assert not Booking.objects.filter(guest_name='Гость В Выходной').exists()
+    option = modal.locator(f'#specialist option[value="{specialist.pk}"]')
+    expect(option).to_have_count(1)
+    # Специалист в выходной недоступен для выбора уже в списке, с причиной.
+    expect(option).to_be_disabled()
+    expect(option).to_contain_text('не работает')
+    assert 'отпуск' in (option.get_attribute('title') or '')
+    assert not Booking.objects.filter(specialist=specialist, start_time__date=day_off).exists()
     admin_context.close()
 
 

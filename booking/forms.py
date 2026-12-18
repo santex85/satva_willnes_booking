@@ -151,7 +151,7 @@ class SelectServiceForm(forms.Form):
         widget=forms.Select(attrs={'class': 'form-select'})
     )
     date = forms.DateField(
-        widget=forms.DateInput(attrs={'type': 'date', 'class': 'form-control'}),
+        widget=forms.DateInput(format='%Y-%m-%d', attrs={'type': 'date', 'class': 'form-control'}),
         label='Дата',
         initial=datetime.date.today
     )
@@ -227,7 +227,7 @@ class QuickBookingForm(forms.Form):
     )
     recurrence_end_date = forms.DateField(
         required=False,
-        widget=forms.DateInput(attrs={'type': 'date', 'class': 'form-control'}),
+        widget=forms.DateInput(format='%Y-%m-%d', attrs={'type': 'date', 'class': 'form-control'}),
         label='Дата окончания'
     )
     recurrence_occurrences = forms.IntegerField(
@@ -303,12 +303,12 @@ class SpecialistScheduleForm(forms.ModelForm):
 class ReportForm(forms.Form):
     """Форма для отчетов"""
     start_date = forms.DateField(
-        widget=forms.DateInput(attrs={'type': 'date', 'class': 'form-control'}),
+        widget=forms.DateInput(format='%Y-%m-%d', attrs={'type': 'date', 'class': 'form-control'}),
         label='Начальная дата',
         initial=datetime.date.today
     )
     end_date = forms.DateField(
-        widget=forms.DateInput(attrs={'type': 'date', 'class': 'form-control'}),
+        widget=forms.DateInput(format='%Y-%m-%d', attrs={'type': 'date', 'class': 'form-control'}),
         label='Конечная дата',
         initial=datetime.date.today
     )
@@ -484,7 +484,7 @@ class BookingEditForm(forms.ModelForm):
     )
     recurrence_end_date = forms.DateField(
         required=False,
-        widget=forms.DateInput(attrs={'type': 'date', 'class': 'form-control'}),
+        widget=forms.DateInput(format='%Y-%m-%d', attrs={'type': 'date', 'class': 'form-control'}),
         label='Дата окончания'
     )
     recurrence_occurrences = forms.IntegerField(

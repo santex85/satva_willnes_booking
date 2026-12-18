@@ -282,7 +282,11 @@
                     break;
                     
                 case 'Escape':
-                    e.preventDefault();
+                    // Закрываем только подсказку, а не всю модалку брони (иначе введённое теряется).
+                    if (dropdown && dropdown.style.display !== 'none' && dropdown.children.length) {
+                        e.preventDefault();
+                        e.stopPropagation();
+                    }
                     hideDropdown();
                     break;
             }

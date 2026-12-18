@@ -69,10 +69,10 @@
                     <thead class="table-light">
                         <tr>
                             <th>Название</th>
-                            <th>Префикс</th>
+                            <th class="d-none d-md-table-cell">Префикс</th>
                             <th>Статус</th>
-                            <th>Создан</th>
-                            <th>Последнее использование</th>
+                            <th class="d-none d-md-table-cell">Создан</th>
+                            <th class="d-none d-md-table-cell">Последнее использование</th>
                             <th></th>
                         </tr>
                     </thead>
@@ -80,7 +80,7 @@
                         {% for key in keys %}
                         <tr>
                             <td>{{ key.name }}</td>
-                            <td><code>{{ key.prefix }}…</code></td>
+                            <td class="d-none d-md-table-cell"><code>{{ key.prefix }}…</code></td>
                             <td>
                                 {% if key.is_active %}
                                 <span class="badge bg-success">Активен</span>
@@ -88,8 +88,8 @@
                                 <span class="badge bg-secondary">Отозван</span>
                                 {% endif %}
                             </td>
-                            <td>{{ key.created_at|date:"d.m.Y H:i" }}</td>
-                            <td>
+                            <td class="d-none d-md-table-cell">{{ key.created_at|date:"d.m.Y H:i" }}</td>
+                            <td class="d-none d-md-table-cell">
                                 {% if key.last_used_at %}
                                 {{ key.last_used_at|date:"d.m.Y H:i" }}
                                 {% else %}

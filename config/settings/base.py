@@ -169,6 +169,10 @@ MEDIA_ROOT = BASE_DIR / 'media'
 
 DEFAULT_AUTO_FIELD = 'django.db.models.BigAutoField'
 
+# Bootstrap-классы для django.contrib.messages (error -> alert-danger)
+from django.contrib.messages import constants as _message_constants  # noqa: E402
+MESSAGE_TAGS = {_message_constants.ERROR: 'danger'}
+
 # Login/Logout redirects
 LOGIN_REDIRECT_URL = 'index'
 LOGOUT_REDIRECT_URL = 'login'

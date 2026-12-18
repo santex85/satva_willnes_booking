@@ -9,7 +9,6 @@
     .wh-day.is-off .wh-times { opacity: .35; pointer-events: none; }
     .wh-times .form-control { width: 7rem; }
     .wh-label { width: 3.9rem; }
-    @media (min-width: 576px) { .wh-label { width: auto; } }
     .wh-upcoming .badge { font-weight: 500; }
     .wh-upcoming .day-off { color: var(--bs-secondary-color); }
 </style>
@@ -34,16 +33,17 @@
 </p>
 
 {% if weekly_missing %}
-<div class="alert alert-warning">
+<div class="alert alert-danger">
     <i class="bi bi-exclamation-triangle"></i>
-    Недельный график ещё не задан — сейчас запись не ограничена по времени. Отметьте рабочие дни ниже.
+    Недельный график не задан — {% if managed_by_admin %}к специалисту{% else %}к вам{% endif %} сейчас нельзя записать гостей.
+    Отметьте рабочие дни ниже (или добавьте «особые часы» на конкретные даты).
 </div>
 {% endif %}
 
 {% if conflict %}
 <div class="alert alert-danger" role="alert" id="schedule-conflict">
     <h2 class="h6"><i class="bi bi-x-octagon"></i> Изменение не сохранено</h2>
-    <p class="mb-2">На это время уже есть записи ({{ conflict.total }}). Сначала попросите администратора перенести их:</p>
+    <p class="mb-2">На это время уже есть записи ({{ conflict.total }}). Сначала {% if managed_by_admin %}перенесите{% else %}попросите администратора перенести{% endif %} их:</p>
     <ul class="mb-0">
         {% for row in conflict.rows %}
             <li>{{ row.when }} — {{ row.service }}, {{ row.guest }}</li>
@@ -54,13 +54,14 @@
 {% endif %}
 
 <div class="row g-3">
-    <div class="col-12 col-lg-7">
+    <div class="col-12 col-xl-7">
         <div class="card mb-3">
             <div class="card-header bg-light"><h2 class="h5 mb-0"><i class="bi bi-arrow-repeat"></i> Каждую неделю</h2></div>
             <div class="card-body">
                 <form method="post" id="weekly-form">
                     {% csrf_token %}
                     <input type="hidden" name="action" value="weekly">
+                    {{ weekly_form.version }}
                     {% if weekly_form.non_field_errors %}<div class="alert alert-danger">{{ weekly_form.non_field_errors }}</div>{% endif %}
                     {% for row in weekly_form.day_rows %}
                     <div class="wh-day {% if not row.works.value %}is-off{% endif %}" data-role="day-row">
@@ -69,7 +70,7 @@
                                 {{ row.works }}
                                 <label class="form-check-label fw-semibold" for="{{ row.works.id_for_label }}">{{ row.name }}</label>
                             </div>
-                            <div class="wh-times d-flex flex-column flex-sm-row gap-2">
+                            <div class="wh-times d-flex flex-wrap gap-2">
                                 <div class="d-flex align-items-center gap-2">
                                     <span class="wh-label text-body-secondary small">Работа</span>
                                     {{ row.start }} <span>–</span> {{ row.end }}
@@ -160,7 +161,38 @@
         </div>
     </div>
 
-    <div class="col-12 col-lg-5">
+    <div class="col-12 col-xl-5">
+        {% if managed_by_admin and schedule_templates or managed_by_admin and copy_sources %}
+        <div class="card mb-3">
+            <div class="card-header bg-light"><h2 class="h5 mb-0"><i class="bi bi-magic"></i> Быстро заполнить</h2></div>
+            <div class="card-body">
+                {% if schedule_templates %}
+                <form method="post" class="d-flex flex-wrap gap-2 mb-2">
+                    {% csrf_token %}
+                    <input type="hidden" name="action" value="apply_template">
+                    <label class="visually-hidden" for="template_id">Шаблон</label>
+                    <select class="form-select form-select-sm w-auto flex-grow-1" name="template_id" id="template_id">
+                        {% for t in schedule_templates %}<option value="{{ t.pk }}">{{ t.name }}</option>{% endfor %}
+                    </select>
+                    <button class="btn btn-sm btn-outline-primary" type="submit">Применить шаблон</button>
+                </form>
+                {% endif %}
+                {% if copy_sources %}
+                <form method="post" class="d-flex flex-wrap gap-2">
+                    {% csrf_token %}
+                    <input type="hidden" name="action" value="copy_from">
+                    <label class="visually-hidden" for="source_id">Скопировать у</label>
+                    <select class="form-select form-select-sm w-auto flex-grow-1" name="source_id" id="source_id">
+                        {% for p in copy_sources %}<option value="{{ p.pk }}">{{ p.full_name }}</option>{% endfor %}
+                    </select>
+                    <button class="btn btn-sm btn-outline-primary" type="submit">Скопировать график</button>
+                </form>
+                {% endif %}
+                <div class="form-text">Заменяются только дни, которые есть в шаблоне/у выбранного специалиста.</div>
+            </div>
+        </div>
+        {% endif %}
+
         <div class="card mb-3 wh-upcoming">
             <div class="card-header bg-light"><h2 class="h5 mb-0"><i class="bi bi-eye"></i> Как видит ресепшн: 14 дней</h2></div>
             <ul class="list-group list-group-flush">

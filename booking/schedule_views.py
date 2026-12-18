@@ -13,9 +13,12 @@ from django.views.decorators.http import require_POST
 from .forms import ScheduleExceptionForm, WeeklyScheduleForm
 from .models import ScheduleChangeLog, SpecialistProfile, SpecialistScheduleException
 from .permissions import is_admin_user
+from .models import ScheduleTemplate
 from .schedule_service import (
     ScheduleConflictError,
     add_exception,
+    apply_template,
+    copy_weekly_schedule,
     delete_exception,
     save_weekly_schedule,
     upcoming_days,
@@ -59,7 +62,7 @@ def _conflict_context(error):
 def working_hours_view(request, specialist_id=None):
     specialist, managed_by_admin = _resolve_specialist(request, specialist_id)
     weekly_form = WeeklyScheduleForm(specialist=specialist)
-    exception_form = ScheduleExceptionForm(initial={'start_date': timezone.localdate()})
+    exception_form = ScheduleExceptionForm()
     conflict = None
 
     if request.method == 'POST':
@@ -71,12 +74,37 @@ def working_hours_view(request, specialist_id=None):
                     changed = save_weekly_schedule(specialist, weekly_form.cleaned_data['days'], request.user)
                     messages.success(request, 'График сохранён.' if changed else 'Изменений нет.')
                     return redirect(_page_url(specialist, managed_by_admin))
+            elif action == 'apply_template' and managed_by_admin:
+                template = get_object_or_404(ScheduleTemplate, pk=request.POST.get('template_id') or 0)
+                apply_template(specialist, template, request.user)
+                messages.success(request, f'Шаблон «{template.name}» применён.')
+                return redirect(_page_url(specialist, managed_by_admin))
+            elif action == 'copy_from' and managed_by_admin:
+                source = get_object_or_404(SpecialistProfile, pk=request.POST.get('source_id') or 0)
+                if source.pk == specialist.pk:
+                    messages.error(request, 'Нельзя скопировать график у самого себя.')
+                else:
+                    changed = copy_weekly_schedule(source, specialist, request.user)
+                    messages.success(request, f'График скопирован у {source.full_name}.' if changed
+                                     else 'График уже совпадает.')
+                return redirect(_page_url(specialist, managed_by_admin))
             elif action == 'add_exception':
                 exception_form = ScheduleExceptionForm(request.POST)
                 if exception_form.is_valid():
-                    add_exception(specialist, request.user, **exception_form.model_fields())
-                    messages.success(request, 'Сохранено. Ресепшн не сможет записать гостей на это время.')
-                    return redirect(_page_url(specialist, managed_by_admin))
+                    fields = exception_form.model_fields()
+                    duplicate = specialist.schedule_exceptions.filter(**{
+                        k: v for k, v in fields.items() if k != 'comment'
+                    }).exists()
+                    if duplicate:
+                        exception_form.add_error(None, 'Такое исключение уже добавлено.')
+                    else:
+                        add_exception(specialist, request.user, **fields)
+                        if fields['kind'] == SpecialistScheduleException.KIND_HOURS:
+                            messages.success(request, 'Особые часы сохранены: в эти даты запись возможна '
+                                                      'только в указанное время.')
+                        else:
+                            messages.success(request, 'Сохранено. Ресепшн не сможет записать гостей на это время.')
+                        return redirect(_page_url(specialist, managed_by_admin))
         except ScheduleConflictError as error:
             conflict = _conflict_context(error)
 
@@ -91,6 +119,9 @@ def working_hours_view(request, specialist_id=None):
         'upcoming': upcoming_days(specialist, days=14),
         'logs': ScheduleChangeLog.objects.filter(specialist=specialist).select_related('user')[:20],
         'weekly_missing': not specialist.schedules.exists(),
+        'schedule_templates': ScheduleTemplate.objects.order_by('name') if managed_by_admin else [],
+        'copy_sources': (SpecialistProfile.objects.exclude(pk=specialist.pk).filter(schedules__isnull=False)
+                         .distinct().order_by('full_name') if managed_by_admin else []),
     }
     return render(request, 'booking/working_hours.html', context, status=409 if conflict else 200)
 
@@ -108,9 +139,13 @@ def delete_schedule_exception_view(request, pk):
         delete_exception(exc, request.user)
         messages.success(request, 'Исключение удалено.')
     except ScheduleConflictError as error:
+        examples = ', '.join(
+            f'{timezone.localtime(b.start_time):%d.%m %H:%M} ({b.guest_name})' for b, _ in error.bookings[:3]
+        )
+        who = 'перенесите' if managed_by_admin else 'попросите администратора перенести'
         messages.error(
             request,
-            f'Нельзя удалить: {error.bookings[0][1]} Сначала попросите администратора перенести '
-            f'бронирования ({len(error.bookings)} шт.).',
+            f'Нельзя удалить: без этого исключения {len(error.bookings)} записей окажутся в нерабочем времени '
+            f'({examples}). Сначала {who} эти записи.',
         )
     return redirect(_page_url(specialist, managed_by_admin))

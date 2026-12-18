@@ -1764,10 +1764,14 @@
             method: 'POST',
             body: formData,
             headers: {
-                'X-CSRFToken': formData.get('csrfmiddlewaretoken')
+                'X-CSRFToken': formData.get('csrfmiddlewaretoken'),
+                'X-Requested-With': 'XMLHttpRequest'
             }
         })
-        .then(response => response.json())
+        .then(response => response.json().catch(() => {
+            // Не JSON: обычно истёкшая сессия или ошибка CSRF (сервер вернул HTML-страницу).
+            throw new Error('session');
+        }))
         .then(data => {
             submitButton.disabled = false;
             submitButton.innerHTML = '<i class="bi bi-check-circle"></i> Создать';
@@ -1825,13 +1829,14 @@
             submitButton.disabled = false;
             submitButton.innerHTML = '<i class="bi bi-check-circle"></i> Создать';
 
-            hideQuickBookingModal();
-
-            const resultModal = new bootstrap.Modal(document.getElementById('resultModal'));
-            document.getElementById('resultTitle').textContent = 'Ошибка';
-            document.getElementById('resultHeader').className = 'modal-header bg-danger text-white';
-            document.getElementById('resultBody').innerHTML = '<p>Произошла ошибка при создании бронирования</p>';
-            resultModal.show();
+            // Форма остаётся открытой с введёнными данными — их можно скопировать.
+            const quickError = document.getElementById('quickBookingError');
+            if (quickError) {
+                quickError.textContent = (error && error.message === 'session')
+                    ? 'Сессия истекла или страница устарела. Бронь не создана. Откройте календарь в новой вкладке, войдите и создайте бронь заново.'
+                    : 'Не удалось связаться с сервером. Бронь не создана — проверьте интернет и попробуйте ещё раз.';
+                quickError.classList.remove('d-none');
+            }
         });
     });
 

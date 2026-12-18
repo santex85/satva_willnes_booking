@@ -102,15 +102,31 @@ def test_day_off_wins_over_special_hours(master):
     assert get_day_availability(master, MONDAY).is_day_off
 
 
-def test_specialist_without_weekly_schedule_is_unrestricted(service):
-    legacy = f.SpecialistFactory(services=[service], schedule=False)
-    assert get_day_availability(legacy, MONDAY).unrestricted
-    assert unavailability_reason(legacy, at(MONDAY, 7), 60) is None
-    # но выходной всё равно действует
-    Exc.objects.create(specialist=legacy, kind='off', start_date=MONDAY, end_date=MONDAY)
-    assert unavailability_reason(legacy, at(MONDAY, 12), 60)
+def test_specialist_without_weekly_schedule_cannot_be_booked(service):
+    newbie = f.SpecialistFactory(services=[service], schedule=False)
+    day = get_day_availability(newbie, MONDAY)
+    assert day.no_schedule and day.is_day_off
+    assert 'не задан график' in unavailability_reason(newbie, at(MONDAY, 12), 60)
+    # но «особые часы» на конкретную дату работают и без недельного графика
+    Exc.objects.create(specialist=newbie, kind='hours', start_date=MONDAY, end_date=MONDAY,
+                       start_time=T(10), end_time=T(14))
+    assert unavailability_reason(newbie, at(MONDAY, 12), 60) is None
 
 
-def test_booking_across_midnight_is_rejected(service):
-    legacy = f.SpecialistFactory(services=[service], schedule=False)
-    assert 'полночь' in unavailability_reason(legacy, at(MONDAY, 23, 30), 60)
+def test_overlapping_special_hours_are_merged(master):
+    Exc.objects.create(specialist=master, kind='hours', start_date=MONDAY, end_date=MONDAY,
+                       start_time=T(10), end_time=T(14))
+    Exc.objects.create(specialist=master, kind='hours', start_date=MONDAY, end_date=MONDAY,
+                       start_time=T(12), end_time=T(18))
+    assert get_day_availability(master, MONDAY).intervals == [(T(10), T(18))]
+    assert unavailability_reason(master, at(MONDAY, 13), 120) is None
+
+
+def test_reason_text_has_no_duplicates(master):
+    Exc.objects.create(specialist=master, kind='off', start_date=MONDAY, end_date=MONDAY, comment='отпуск')
+    reason = unavailability_reason(master, at(MONDAY, 10), 60)
+    assert reason.count('не работает') == 1 and '(отпуск)' in reason
+
+
+def test_booking_across_midnight_is_rejected(specialist):
+    assert 'полночь' in unavailability_reason(specialist, at(MONDAY, 23, 30), 60)

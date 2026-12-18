@@ -63,17 +63,22 @@ def _row_from_model(schedule):
     }
 
 
-def save_weekly_schedule(specialist, days, user):
+def save_weekly_schedule(specialist, days, user, log_prefix=''):
     """
     days: {0..6: None | {'start_time', 'end_time', 'break_start', 'break_end'}}.
     None — выходной по этому дню недели.
     """
     existing = {row.day_of_week: row for row in specialist.schedules.all()}
     old = {day: _row_from_model(existing.get(day)) for day in range(7)}
-    changes = [
-        f'{DAY_SHORT[day]}: {_describe_row(old[day])} → {_describe_row(days.get(day))}'
-        for day in range(7) if old[day] != days.get(day)
-    ]
+    if not existing:
+        changes = ['график задан: ' + '; '.join(f'{DAY_SHORT[d]} {_describe_row(days.get(d))}' for d in range(7))]
+        if all(days.get(d) is None for d in range(7)):
+            changes = []
+    else:
+        changes = [
+            f'{DAY_SHORT[day]}: {_describe_row(old[day])} → {_describe_row(days.get(day))}'
+            for day in range(7) if old[day] != days.get(day)
+        ]
     if not changes:
         return ''
 
@@ -87,7 +92,37 @@ def save_weekly_schedule(specialist, days, user):
                     specialist=specialist, day_of_week=day, defaults=new,
                 )
 
-    return _guarded(specialist, change, user, lambda: 'Недельный график: ' + '; '.join(changes))
+    return _guarded(specialist, change, user, lambda: f'{log_prefix}Недельный график: ' + '; '.join(changes))
+
+
+def current_weekly_days(specialist):
+    """Текущий недельный график в формате save_weekly_schedule: {день: None | {...}}."""
+    existing = {row.day_of_week: row for row in specialist.schedules.all()}
+    return {day: _row_from_model(existing.get(day)) for day in range(7)}
+
+
+def apply_template(specialist, template, user):
+    """
+    Применить шаблон: дни шаблона заменяют соответствующие дни графика, остальные дни не меняются
+    (как и раньше). Проходит ту же проверку броней и пишется в журнал.
+    """
+    days = current_weekly_days(specialist)
+    for template_day in template.days.all():
+        days[template_day.day_of_week] = {
+            'start_time': template_day.start_time, 'end_time': template_day.end_time,
+            'break_start': None, 'break_end': None,
+        }
+    save_weekly_schedule(specialist, days, user, log_prefix=f'Применён шаблон «{template.name}». ')
+    return template.days.count()
+
+
+def copy_weekly_schedule(source, target, user):
+    """Скопировать рабочие дни source в target (дни, которых у source нет, у target не трогаются)."""
+    days = current_weekly_days(target)
+    for day, row in current_weekly_days(source).items():
+        if row is not None:
+            days[day] = row
+    return save_weekly_schedule(target, days, user, log_prefix=f'Скопирован график специалиста {source.full_name}. ')
 
 
 def describe_exception(exc):

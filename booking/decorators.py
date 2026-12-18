@@ -24,7 +24,7 @@ def group_required(*group_names):
             if not request.user.is_authenticated:
                 # Для AJAX-запросов возвращаем JSON
                 if request.headers.get('X-Requested-With') == 'XMLHttpRequest' or request.path.startswith('/api/'):
-                    return JsonResponse({'error': 'Требуется авторизация'}, status=401)
+                    return JsonResponse({'error': 'Сессия истекла. Обновите страницу и войдите снова.'}, status=401)
                 # Для обычных запросов - редирект на логин
                 return redirect_to_login(request.path)
             
@@ -52,7 +52,7 @@ def staff_required(view_func):
     def wrapper(request, *args, **kwargs):
         if not request.user.is_authenticated:
             if request.headers.get('X-Requested-With') == 'XMLHttpRequest' or request.path.startswith('/api/'):
-                return JsonResponse({'error': 'Требуется авторизация'}, status=401)
+                return JsonResponse({'error': 'Сессия истекла. Обновите страницу и войдите снова.'}, status=401)
             return redirect_to_login(request.path)
 
         if request.user.is_staff or request.user.is_superuser:

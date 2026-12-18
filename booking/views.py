@@ -86,17 +86,8 @@ def _unavailable_json(reason):
 
 def _occurrences_unavailability(occurrences, specialist, service_variant):
     """Текст ошибки, если хоть одно повторение серии попадает на нерабочее время, иначе None."""
-    blocked = []
-    for start_dt in occurrences:
-        reason = unavailability_reason(specialist, start_dt, service_variant.duration_minutes)
-        if reason:
-            blocked.append(start_dt)
-    if not blocked:
-        return None
-    dates = ', '.join(timezone.localtime(dt).strftime('%d.%m.%Y %H:%M') for dt in blocked[:5])
-    more = f' и ещё {len(blocked) - 5}' if len(blocked) > 5 else ''
-    return (f'{specialist.full_name} не работает в часть дат серии: {dates}{more}. '
-            'Измените даты серии или график специалиста.')
+    from .availability import occurrences_unavailability_message
+    return occurrences_unavailability_message(occurrences, specialist, service_variant.duration_minutes)
 
 
 def detect_occurrence_conflicts(occurrences, service_variant, specialist, cabinet, exclude_ids=None):
@@ -1224,7 +1215,19 @@ def validate_booking_edit_view(request, pk):
         service_variant = get_object_or_404(ServiceVariant, id=service_variant_id)
         specialist = get_object_or_404(SpecialistProfile, id=specialist_id)
         cabinet = get_object_or_404(Cabinet, id=cabinet_id)
-        
+
+        # Нерабочее время специалиста — это запрет, а не предупреждение
+        # (если время/специалист/услуга меняются — как и при сохранении).
+        slot_changed = (
+            booking.start_time != start_time
+            or booking.specialist_id != specialist.id
+            or booking.service_variant_id != service_variant.id
+        )
+        if slot_changed:
+            reason = unavailability_reason(specialist, start_time, service_variant.duration_minutes)
+            if reason:
+                return JsonResponse({'valid': False, 'error': reason, 'code': 'specialist_unavailable'})
+
         # Проверяем конфликты (только для предупреждения, не блокируем)
         conflicts = check_booking_conflicts(
             start_time=start_time,
@@ -1233,6 +1236,8 @@ def validate_booking_edit_view(request, pk):
             cabinet=cabinet,
             exclude_booking_id=booking.id
         )
+        if conflicts and not slot_changed:
+            conflicts['specialist_not_available'] = False
         
         # Формируем предупреждение если есть конфликты, но не блокируем
         warning = None
@@ -1820,134 +1825,72 @@ class BookingDeleteView(DeleteView):
 @admin_required
 def manage_schedules_view(request):
     """
-    Управление графиками работы специалистов.
+    Старая страница управления графиками. Редактирование графика теперь только на странице
+    «Рабочее время» специалиста (с проверкой броней и журналом) — перенаправляем туда.
     """
-    SpecialistScheduleFormSet = modelformset_factory(
-        SpecialistSchedule,
-        form=SpecialistScheduleForm,
-        extra=7,
-        max_num=7,
-        can_delete=True
-    )
-    
     specialist_id = request.GET.get('specialist') or request.POST.get('specialist')
-    specialist = None
-    
-    if specialist_id:
+    if specialist_id and str(specialist_id).isdigit():
         specialist = get_object_or_404(SpecialistProfile, id=specialist_id)
-    
-    if request.method == 'POST':
-        formset = SpecialistScheduleFormSet(request.POST, request.FILES)
-        if formset.is_valid():
-            instances = formset.save(commit=False)
-            for instance in instances:
-                instance.specialist = specialist
-                instance.save()
-            formset.save_m2m()
-            for obj in formset.deleted_objects:
-                obj.delete()
-            messages.success(request, 'Расписание успешно сохранено')
-            redirect_url = reverse('manage_schedules')
-            return redirect(f'{redirect_url}?specialist={specialist.id}')
-    else:
-        if specialist:
-            formset = SpecialistScheduleFormSet(queryset=SpecialistSchedule.objects.filter(specialist=specialist))
-        else:
-            formset = SpecialistScheduleFormSet(queryset=SpecialistSchedule.objects.none())
-    
-    # Загружаем шаблоны для отображения
-    from .models import ScheduleTemplate
-    templates = ScheduleTemplate.objects.all()
-    
-    return render(request, 'booking/manage_schedules.html', {
-        'formset': formset,
-        'specialists': SpecialistProfile.objects.all(),
-        'selected_specialist': specialist,
-        'templates': templates
+        return redirect('specialist_working_hours', specialist_id=specialist.id)
+    return redirect('specialists_overview')
+
+
+def _schedule_conflict_json(error):
+    first = error.bookings[0]
+    return JsonResponse({
+        'success': False,
+        'code': 'schedule_conflict',
+        'error': (f'Изменение не сохранено: {len(error.bookings)} записей окажутся в нерабочем времени '
+                  f'(например, {timezone.localtime(first[0].start_time):%d.%m.%Y %H:%M}). '
+                  'Сначала перенесите эти записи.'),
+    }, status=409)
+
+
+@admin_required
+@require_POST
+def copy_schedule_view(request):
+    """Копирование недельного графика от одного специалиста к другому (через проверку броней)."""
+    from .schedule_service import ScheduleConflictError, copy_weekly_schedule
+
+    source_specialist_id = request.POST.get('source_specialist_id')
+    target_specialist_id = request.POST.get('target_specialist_id')
+    if not source_specialist_id or not target_specialist_id:
+        return JsonResponse({'error': 'Не указаны специалисты'}, status=400)
+    if source_specialist_id == target_specialist_id:
+        return JsonResponse({'error': 'Нельзя копировать расписание к самому себе'}, status=400)
+
+    source_specialist = get_object_or_404(SpecialistProfile, id=source_specialist_id)
+    target_specialist = get_object_or_404(SpecialistProfile, id=target_specialist_id)
+    try:
+        changed = copy_weekly_schedule(source_specialist, target_specialist, request.user)
+    except ScheduleConflictError as error:
+        return _schedule_conflict_json(error)
+    return JsonResponse({
+        'success': True,
+        'message': 'Расписание скопировано' if changed else 'Расписание уже совпадает',
     })
 
 
 @admin_required
-def copy_schedule_view(request):
-    """
-    Копирование расписания от одного специалиста к другому.
-    """
-    if request.method != 'POST':
-        return JsonResponse({'error': 'Только POST запросы'}, status=405)
-    
-    source_specialist_id = request.POST.get('source_specialist_id')
-    target_specialist_id = request.POST.get('target_specialist_id')
-    
-    if not source_specialist_id or not target_specialist_id:
-        return JsonResponse({'error': 'Не указаны специалисты'}, status=400)
-    
-    if source_specialist_id == target_specialist_id:
-        return JsonResponse({'error': 'Нельзя копировать расписание к самому себе'}, status=400)
-    
-    try:
-        source_specialist = get_object_or_404(SpecialistProfile, id=source_specialist_id)
-        target_specialist = get_object_or_404(SpecialistProfile, id=target_specialist_id)
-        
-        # Получаем все расписания исходного специалиста
-        source_schedules = SpecialistSchedule.objects.filter(specialist=source_specialist)
-        
-        copied_count = 0
-        for source_schedule in source_schedules:
-            # Создаем или обновляем расписание целевого специалиста
-            schedule, created = SpecialistSchedule.objects.update_or_create(
-                specialist=target_specialist,
-                day_of_week=source_schedule.day_of_week,
-                defaults={
-                    'start_time': source_schedule.start_time,
-                    'end_time': source_schedule.end_time,
-                }
-            )
-            if created or schedule.start_time != source_schedule.start_time or schedule.end_time != source_schedule.end_time:
-                copied_count += 1
-        
-        logger.info(f"Schedule copied from {source_specialist.full_name} to {target_specialist.full_name}, {copied_count} days copied")
-        
-        return JsonResponse({
-            'success': True,
-            'message': f'Расписание успешно скопировано ({copied_count} дней)'
-        })
-        
-    except Exception as e:
-        logger.error(f"Error copying schedule: {e}", exc_info=True)
-        return JsonResponse({'error': 'Ошибка при копировании расписания'}, status=500)
-
-
-@admin_required
+@require_POST
 def apply_template_view(request):
-    """
-    Применение шаблона расписания к специалисту.
-    """
-    if request.method != 'POST':
-        return JsonResponse({'error': 'Только POST запросы'}, status=405)
-    
+    """Применение шаблона расписания к специалисту (через проверку броней)."""
+    from .schedule_service import ScheduleConflictError, apply_template
+
     specialist_id = request.POST.get('specialist_id')
     template_id = request.POST.get('template_id')
-    
     if not specialist_id or not template_id:
         return JsonResponse({'error': 'Не указаны специалист или шаблон'}, status=400)
-    
+    specialist = get_object_or_404(SpecialistProfile, id=specialist_id)
+    template = get_object_or_404(ScheduleTemplate, id=template_id)
     try:
-        specialist = get_object_or_404(SpecialistProfile, id=specialist_id)
-        template = get_object_or_404(ScheduleTemplate, id=template_id)
-        
-        # Применяем шаблон к специалисту
-        applied_count = template.apply_to_specialist(specialist)
-        
-        logger.info(f"Template '{template.name}' applied to {specialist.full_name}, {applied_count} days applied")
-        
-        return JsonResponse({
-            'success': True,
-            'message': f'Шаблон "{template.name}" успешно применен ({applied_count} дней)'
-        })
-        
-    except Exception as e:
-        logger.error(f"Error applying template: {e}", exc_info=True)
-        return JsonResponse({'error': 'Ошибка при применении шаблона'}, status=500)
+        applied_count = apply_template(specialist, template, request.user)
+    except ScheduleConflictError as error:
+        return _schedule_conflict_json(error)
+    return JsonResponse({
+        'success': True,
+        'message': f'Шаблон "{template.name}" успешно применен ({applied_count} дней)'
+    })
 
 
 # Reports view

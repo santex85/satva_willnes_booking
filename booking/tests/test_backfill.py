@@ -43,7 +43,8 @@ class BackfillGuestsTestCase(TestCase):
         self._booking('Иван Иванов', days=3)
 
     def _booking(self, guest_name, days):
-        return Booking.objects.create(
+        # Исторические («legacy») брони из прошлого — вставляем как есть, без проверки графика.
+        booking = Booking(
             guest=None,
             guest_name=guest_name,
             service_variant=self.variant,
@@ -53,6 +54,8 @@ class BackfillGuestsTestCase(TestCase):
             status='confirmed',
             created_by=self.user,
         )
+        booking.save(skip_availability_check=True)
+        return booking
 
     def test_dry_run_creates_nothing(self):
         out = StringIO()

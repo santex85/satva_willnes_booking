@@ -46,7 +46,7 @@
                     <a class="btn btn-sm btn-outline-secondary mt-2" href="{% url 'specialist_working_hours' item.specialist.pk %}">
                         <i class="bi bi-pencil"></i> Изменить график
                     </a>
-                    {% if item.weekly_missing %}<div><span class="badge bg-warning text-dark mt-1">График не задан</span></div>{% endif %}
+                    {% if item.weekly_missing %}<div><span class="badge bg-danger mt-1" title="Пока график не задан, записать к специалисту нельзя">Нет графика — запись невозможна</span></div>{% endif %}
                     {% if item.services %}
                     <button
                         class="btn btn-sm btn-outline-primary mt-2"
@@ -72,8 +72,8 @@
                 </th>
                 {% for day in item.day_entries %}
                 <td class="text-center text-nowrap {% if day.is_today %}table-primary{% endif %}">
-                    {% if day.availability.unrestricted and not day.has_exception %}
-                        <span class="text-muted">—</span>
+                    {% if day.availability.no_schedule and day.availability.is_day_off and not day.has_exception %}
+                        <span class="text-danger">—</span>
                     {% elif day.availability.is_day_off %}
                         <span class="text-muted">Выходной</span>
                     {% else %}

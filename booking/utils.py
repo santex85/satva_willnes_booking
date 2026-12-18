@@ -94,9 +94,6 @@ def find_available_slots(date: datetime.date, service_variant: ServiceVariant) -
             weekly=weekly_by_specialist.get(specialist.id, []),
             exceptions=exceptions_by_specialist.get(specialist.id, []),
         )
-        if day.unrestricted:
-            # График не задан — свободные слоты не предлагаем (как и раньше).
-            continue
         for window_start, window_end in day.intervals:
             work_windows.append((specialist, window_start, window_end))
 
@@ -212,11 +209,8 @@ def check_booking_conflicts(start_time, service_variant, specialist, cabinet, ex
         pass
     
     # Проверяем рабочее время специалиста (недельный график, перерыв, выходные, особые часы).
-    # Если недельный график вообще не задан, сохраняем прежнее предупреждение «не работает».
     from booking.availability import unavailability_reason
-    if not SpecialistSchedule.objects.filter(specialist=specialist).exists():
-        conflicts['specialist_not_available'] = True
-    elif unavailability_reason(specialist, start_time, duration):
+    if unavailability_reason(specialist, start_time, duration):
         conflicts['specialist_not_available'] = True
 
     # Проверяем что кабинет активен

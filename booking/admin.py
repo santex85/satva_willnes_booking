@@ -37,14 +37,28 @@ class ServiceVariantInline(admin.TabularInline):
     extra = 1
 
 
-class SpecialistScheduleInline(admin.TabularInline):
-    """Inline для управления расписанием специалиста"""
-    model = SpecialistSchedule
+class _ReadOnlyInlineMixin:
+    """График меняется только на странице «Рабочее время» (проверка броней + журнал)."""
     extra = 0
-    max_num = 7
+    can_delete = False
+
+    def has_add_permission(self, request, obj=None):
+        return False
+
+    def has_change_permission(self, request, obj=None):
+        return False
+
+    def has_delete_permission(self, request, obj=None):
+        return False
+
+
+class SpecialistScheduleInline(_ReadOnlyInlineMixin, admin.TabularInline):
+    """Недельный график — только просмотр (редактирование: кнопка «Изменить график»)."""
+    model = SpecialistSchedule
     fields = ('day_of_week', 'start_time', 'end_time', 'break_start', 'break_end')
+    readonly_fields = fields
     verbose_name = 'День расписания'
-    verbose_name_plural = 'Расписание работы'
+    verbose_name_plural = 'Расписание работы (только просмотр — изменяйте через «Изменить график»)'
 
 
 @admin.register(Service)
@@ -54,20 +68,28 @@ class ServiceAdmin(admin.ModelAdmin):
     filter_horizontal = ('required_cabinet_types',)
 
 
-class SpecialistScheduleExceptionInline(admin.TabularInline):
+class SpecialistScheduleExceptionInline(_ReadOnlyInlineMixin, admin.TabularInline):
     model = SpecialistScheduleException
-    extra = 0
     fields = ('kind', 'start_date', 'end_date', 'start_time', 'end_time', 'comment', 'created_by')
-    readonly_fields = ('created_by',)
+    readonly_fields = fields
     verbose_name = 'Исключение'
-    verbose_name_plural = 'Выходные, отпуска и особые часы'
+    verbose_name_plural = 'Выходные, отпуска и особые часы (только просмотр)'
 
 
 @admin.register(SpecialistProfile)
 class SpecialistProfileAdmin(admin.ModelAdmin):
-    list_display = ('full_name', 'user')
+    list_display = ('full_name', 'user', 'schedule_link')
     filter_horizontal = ('services_can_perform',)
+    readonly_fields = ('schedule_link',)
     inlines = [SpecialistScheduleInline, SpecialistScheduleExceptionInline]
+
+    @admin.display(description='График работы')
+    def schedule_link(self, obj):
+        if not obj or not obj.pk:
+            return 'Сначала сохраните профиль'
+        from django.urls import reverse
+        return format_html('<a class="button" href="{}">Изменить график</a>',
+                           reverse('specialist_working_hours', args=[obj.pk]))
 
 
 class BookingAdminForm(django_forms.ModelForm):
@@ -105,9 +127,19 @@ class BookingAdmin(admin.ModelAdmin):
 
 @admin.register(SpecialistScheduleException)
 class SpecialistScheduleExceptionAdmin(admin.ModelAdmin):
+    """Только просмотр: изменения через страницу «Рабочее время» (проверка броней + журнал)."""
     list_display = ('specialist', 'kind', 'start_date', 'end_date', 'start_time', 'end_time', 'comment')
     list_filter = ('kind', 'specialist')
     date_hierarchy = 'start_date'
+
+    def has_add_permission(self, request):
+        return False
+
+    def has_change_permission(self, request, obj=None):
+        return False
+
+    def has_delete_permission(self, request, obj=None):
+        return False
 
 
 @admin.register(ScheduleChangeLog)
@@ -121,7 +153,17 @@ class ScheduleChangeLogAdmin(admin.ModelAdmin):
 
 
 class SpecialistScheduleAdmin(admin.ModelAdmin):
-    """Admin с недельным видом для расписания специалистов"""
+    """Недельный вид расписания — только просмотр; изменения через страницу «Рабочее время»."""
+
+    def has_add_permission(self, request):
+        return False
+
+    def has_change_permission(self, request, obj=None):
+        return False
+
+    def has_delete_permission(self, request, obj=None):
+        return False
+
     list_display = ('specialist', 'day_of_week', 'start_time', 'end_time')
     list_filter = ('specialist', 'day_of_week')
     search_fields = ('specialist__full_name',)

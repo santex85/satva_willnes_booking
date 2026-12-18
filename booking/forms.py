@@ -328,8 +328,7 @@ class SpecialistRegistrationForm(forms.Form):
         label='Логин',
         widget=forms.TextInput(attrs={
             'class': 'form-control', 'autofocus': True, 'autocomplete': 'username',
-            'autocapitalize': 'none', 'spellcheck': 'false',
-            'pattern': r'[^\s]+', 'title': 'Логин без пробелов: буквы, цифры и @ . + - _',
+            'autocapitalize': 'none', 'autocorrect': 'off', 'spellcheck': 'false',
         }),
         help_text='Не более 150 символов: буквы, цифры и @ . + - _ — без пробелов. Например: anna.ivanova'
     )
@@ -395,8 +394,9 @@ class SpecialistRegistrationForm(forms.Form):
     def clean(self):
         cleaned_data = super().clean()
         password = cleaned_data.get('password1')
-        username = cleaned_data.get('username')
-        if password and username and not self.errors.get('password2'):
+        # Пароль проверяем сразу, даже если логин с ошибкой, — чтобы не было «двух кругов» исправлений.
+        username = cleaned_data.get('username') or (self.data.get('username') or '').strip()
+        if password and not self.errors.get('password2'):
             from django.contrib.auth.models import User
             from django.contrib.auth.password_validation import validate_password
 
@@ -789,16 +789,28 @@ class CalendarNoteForm(forms.ModelForm):
 # ---------------------------------------------------------------------------
 
 WEEK_DAY_NAMES = ['Понедельник', 'Вторник', 'Среда', 'Четверг', 'Пятница', 'Суббота', 'Воскресенье']
-_TIME_WIDGET = forms.TimeInput(format='%H:%M', attrs={'type': 'time', 'class': 'form-control form-control-sm',
-                                                      'step': 900})
 
 
 class WeeklyScheduleForm(forms.Form):
     """Семь дней недели: работает ли, часы работы и необязательный перерыв."""
 
+    version = forms.CharField(widget=forms.HiddenInput, required=False)
+
+    @staticmethod
+    def schedule_version(specialist):
+        """Отпечаток текущего графика: защита от сохранения устаревшей формы из другой вкладки."""
+        import hashlib
+
+        rows = sorted((r.day_of_week, str(r.start_time), str(r.end_time), str(r.break_start), str(r.break_end))
+                      for r in specialist.schedules.all())
+        return hashlib.sha1(repr(rows).encode()).hexdigest()[:16]
+
     def __init__(self, *args, specialist=None, **kwargs):
         super().__init__(*args, **kwargs)
+        self.specialist = specialist
         existing = {row.day_of_week: row for row in specialist.schedules.all()} if specialist else {}
+        if specialist is not None:
+            self.fields['version'].initial = self.schedule_version(specialist)
         self.day_rows = []
         for day, name in enumerate(WEEK_DAY_NAMES):
             row = existing.get(day)
@@ -806,10 +818,16 @@ class WeeklyScheduleForm(forms.Form):
                 required=False, initial=row is not None,
                 widget=forms.CheckboxInput(attrs={'class': 'form-check-input', 'data-role': 'works-toggle'}),
             )
+            labels = {'start': 'начало работы', 'end': 'конец работы',
+                      'break_start': 'начало перерыва', 'break_end': 'конец перерыва'}
             for key, default in (('start', '09:00'), ('end', '20:00'), ('break_start', None), ('break_end', None)):
                 attr = {'start': 'start_time', 'end': 'end_time'}.get(key, key)
+                widget = forms.TimeInput(format='%H:%M', attrs={
+                    'type': 'time', 'class': 'form-control form-control-sm', 'step': 900,
+                    'aria-label': f'{name}: {labels[key]}',
+                })
                 self.fields[f'd{day}_{key}'] = forms.TimeField(
-                    required=False, widget=_TIME_WIDGET,
+                    required=False, widget=widget,
                     initial=getattr(row, attr) if row else default,
                 )
             self.day_rows.append({
@@ -820,6 +838,11 @@ class WeeklyScheduleForm(forms.Form):
 
     def clean(self):
         cleaned = super().clean()
+        if self.specialist is not None and cleaned.get('version') and \
+                cleaned['version'] != self.schedule_version(self.specialist):
+            raise forms.ValidationError(
+                'График успел измениться (в другой вкладке или другим пользователем). '
+                'Обновите страницу и внесите изменения заново.', code='stale')
         days = {}
         for day, name in enumerate(WEEK_DAY_NAMES):
             if not cleaned.get(f'd{day}_works'):

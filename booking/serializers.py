@@ -13,6 +13,7 @@ from .models import (
     BookingLog,
     SpecialistProfile,
     SpecialistSchedule,
+    SpecialistScheduleException,
     ScheduleTemplate,
     ScheduleTemplateDay,
     Cabinet,
@@ -87,14 +88,42 @@ class SpecialistScheduleSerializer(serializers.ModelSerializer):
         fields = [
             'id', 'specialist', 'specialist_name',
             'day_of_week', 'day_of_week_display',
-            'start_time', 'end_time',
+            'start_time', 'end_time', 'break_start', 'break_end',
         ]
+        read_only_fields = fields  # изменения графика — только через сервис с проверкой броней
+
+
+class SpecialistScheduleExceptionSerializer(serializers.ModelSerializer):
+    """Выходной/отпуск (kind=off, без времени — весь день), нерабочие часы (off + время), особые часы (hours)."""
+    specialist_name = serializers.CharField(source='specialist.full_name', read_only=True)
+    kind_display = serializers.CharField(source='get_kind_display', read_only=True)
+    end_date = serializers.DateField(required=False)
+
+    class Meta:
+        model = SpecialistScheduleException
+        fields = ['id', 'specialist', 'specialist_name', 'kind', 'kind_display', 'start_date', 'end_date',
+                  'start_time', 'end_time', 'comment', 'created_by', 'created_at']
+        read_only_fields = ['created_by', 'created_at']
 
     def validate(self, attrs):
-        start = attrs.get('start_time') or getattr(self.instance, 'start_time', None)
-        end = attrs.get('end_time') or getattr(self.instance, 'end_time', None)
-        if start and end and start >= end:
-            raise serializers.ValidationError({'end_time': 'Время окончания должно быть больше начала'})
+        from django.utils import timezone as tz
+
+        start_date = attrs['start_date']
+        end_date = attrs.get('end_date') or start_date
+        attrs['end_date'] = end_date
+        if start_date < tz.localdate():
+            raise serializers.ValidationError({'start_date': 'Нельзя менять график задним числом.'})
+        if end_date < start_date:
+            raise serializers.ValidationError({'end_date': 'Дата окончания раньше даты начала.'})
+        if (end_date - start_date).days >= 366:
+            raise serializers.ValidationError({'end_date': 'Период не может быть длиннее года.'})
+        start_time, end_time = attrs.get('start_time'), attrs.get('end_time')
+        if bool(start_time) != bool(end_time):
+            raise serializers.ValidationError({'start_time': 'Укажите и начало, и конец (или ни того, ни другого).'})
+        if start_time and end_time <= start_time:
+            raise serializers.ValidationError({'end_time': 'Конец должен быть позже начала.'})
+        if attrs['kind'] == 'hours' and not start_time:
+            raise serializers.ValidationError({'start_time': 'Для особых часов укажите время.'})
         return attrs
 
 

@@ -4,10 +4,10 @@
 Как считается доступность на дату D (по местному времени салона):
   1. Если на D есть исключения «Особые часы» — работает только в эти часы (их может быть несколько).
   2. Иначе — недельный график на день недели D (рабочее время минус перерыв).
-     Нет строки на этот день недели — выходной.
-     Если у специалиста вообще не заполнен недельный график, время не ограничено
-     (так ведут себя старые профили; админ видит их как «график не задан»).
+     Нет строки на этот день недели — выходной. Если недельный график не задан совсем,
+     записать к специалисту нельзя (кроме дат с «особыми часами»).
   3. Исключения «Не работает» вычитаются: весь день (без времени) или указанные часы.
+  Пересекающиеся и смежные окна склеиваются.
 
 Бронь допустима, если интервал [начало, начало + длительность услуги] целиком попадает
 в одно рабочее окно. Буфер на уборку в рабочее время мастера не включается.
@@ -31,7 +31,7 @@ class SpecialistUnavailableError(ValidationError):
 class DayAvailability:
     date: datetime.date
     intervals: list = field(default_factory=list)  # [(time, time)] — рабочие окна
-    unrestricted: bool = False                       # недельный график не задан
+    no_schedule: bool = False                        # недельный график не задан — запись запрещена
     off_reasons: list = field(default_factory=list)  # почему окна сужены: выходной, отпуск...
     special_hours: bool = False                      # действуют «особые часы»
 
@@ -40,10 +40,8 @@ class DayAvailability:
         return not self.intervals
 
     def label(self):
-        if self.unrestricted and self.intervals == [(DAY_START, DAY_END)]:
-            return 'график не задан'
         if self.is_day_off:
-            return 'выходной'
+            return 'график не задан' if self.no_schedule and not self.off_reasons else 'выходной'
         return ', '.join(f'{a:%H:%M}–{b:%H:%M}' for a, b in self.intervals)
 
 
@@ -60,15 +58,31 @@ def _subtract(intervals, cut_start, cut_end):
     return result
 
 
+def _merge(intervals):
+    """Склеить пересекающиеся и смежные окна: [(10,14),(12,18)] -> [(10,18)]."""
+    merged = []
+    for start, end in sorted(intervals):
+        if merged and start <= merged[-1][1]:
+            merged[-1] = (merged[-1][0], max(merged[-1][1], end))
+        else:
+            merged.append((start, end))
+    return merged
+
+
 def _exception_label(exc):
-    text = 'не работает' if exc.kind == exc.KIND_OFF else 'особые часы'
+    """Короткое описание исключения для причины отказа: «отпуск», «15:00–16:00 (врач)», «особые часы 10–14»."""
+    parts = []
+    if exc.kind == exc.KIND_HOURS:
+        parts.append(f'особые часы {exc.start_time:%H:%M}–{exc.end_time:%H:%M}')
+    elif exc.start_time:
+        parts.append(f'{exc.start_time:%H:%M}–{exc.end_time:%H:%M}')
     if exc.start_date != exc.end_date:
-        text += f' {exc.start_date:%d.%m}–{exc.end_date:%d.%m.%Y}'
-    if exc.start_time:
-        text += f' {exc.start_time:%H:%M}–{exc.end_time:%H:%M}'
+        parts.append(f'{exc.start_date:%d.%m}–{exc.end_date:%d.%m.%Y}')
     if exc.comment:
-        text += f' ({exc.comment})'
-    return text
+        parts.append(exc.comment)
+    elif exc.kind == exc.KIND_OFF and not exc.start_time:
+        parts.append('выходной')
+    return ', '.join(parts)
 
 
 def get_day_availability(specialist, date, *, weekly=None, exceptions=None):
@@ -93,11 +107,10 @@ def get_day_availability(specialist, date, *, weekly=None, exceptions=None):
     )
     if hours:
         day.special_hours = True
-        day.intervals = [(e.start_time, e.end_time) for e in hours]
+        day.intervals = _merge([(e.start_time, e.end_time) for e in hours])
         day.off_reasons.extend(_exception_label(e) for e in hours)
     elif not weekly:
-        day.unrestricted = True
-        day.intervals = [(DAY_START, DAY_END)]
+        day.no_schedule = True
     else:
         row = next((w for w in weekly if w.day_of_week == date.weekday()), None)
         if row is None:
@@ -138,11 +151,30 @@ def unavailability_reason(specialist, start, duration_minutes, *, weekly=None, e
 
     when = f'{local_start:%d.%m.%Y} {local_start:%H:%M}–{local_end:%H:%M}'
     if day.is_day_off:
+        if day.no_schedule and not day.off_reasons:
+            return (f'У специалиста {name} не задан график работы — записать к нему нельзя. '
+                    'Задайте рабочие дни на странице «График специалистов» → «Изменить график».')
         why = '; '.join(day.off_reasons) or 'выходной'
         return f'{name} не работает {local_start:%d.%m.%Y} ({why}). Запись на это время невозможна.'
     windows = day.label()
     extra = f' Исключения: {"; ".join(day.off_reasons)}.' if day.off_reasons else ''
     return f'{name} не работает {when}. Рабочее время в этот день: {windows}.{extra}'
+
+
+def occurrences_unavailability_message(occurrences, specialist, duration_minutes):
+    """Для серии: текст со списком дат в нерабочее время (до 5) или None, если все даты рабочие."""
+    weekly = list(specialist.schedules.all())
+    exceptions = list(specialist.schedule_exceptions.all())
+    blocked = [dt for dt in occurrences
+               if unavailability_reason(specialist, dt, duration_minutes, weekly=weekly, exceptions=exceptions)]
+    if not blocked:
+        return None
+    if not weekly and len(blocked) == len(occurrences):
+        return unavailability_reason(specialist, blocked[0], duration_minutes, weekly=weekly, exceptions=exceptions)
+    dates = ', '.join(timezone.localtime(dt).strftime('%d.%m.%Y %H:%M') for dt in blocked[:5])
+    more = f' и ещё {len(blocked) - 5}' if len(blocked) > 5 else ''
+    return (f'{specialist.full_name} не работает в часть дат серии: {dates}{more}. '
+            'Измените даты серии или график специалиста.')
 
 
 def ensure_specialist_available(specialist, start, duration_minutes):
@@ -161,7 +193,8 @@ def future_bookings_outside_availability(specialist, *, since=None):
 
     since = since or timezone.now()
     bookings = list(
-        Booking.objects.filter(specialist=specialist, start_time__gte=since)
+        # end_time > since: учитываем и сеанс, который идёт прямо сейчас.
+        Booking.objects.filter(specialist=specialist, end_time__gt=since)
         .exclude(status='canceled')
         .select_related('service_variant')
         .order_by('start_time')

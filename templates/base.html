@@ -194,59 +194,27 @@
             </button>
             <div class="collapse navbar-collapse" id="navbarNav">
                 <ul class="navbar-nav me-auto">
-                    {% if user.is_authenticated %}
-                        {% if user.is_superuser %}
-                        <li class="nav-item">
-                            <a class="nav-link" href="{% url 'calendar' %}">
-                                <i class="bi bi-calendar-week"></i> Календарь
-                            </a>
-                        </li>
-                        <li class="nav-item">
-                            <a class="nav-link" href="{% url 'specialists_overview' %}">
-                                <i class="bi bi-people"></i> График специалистов
-                            </a>
-                        </li>
-                        <li class="nav-item">
-                            <a class="nav-link" href="{% url 'deleted_bookings' %}">
-                                <i class="bi bi-archive"></i> Удаленные бронирования
-                            </a>
-                        </li>
-                        {% else %}
-                            {% comment %} Проверяем группы для обычных пользователей {% endcomment %}
-                            {% for group in user.groups.all %}
-                                {% if group.name == 'Admin' or group.name == 'SuperAdmin' %}
-                                <li class="nav-item">
-                                    <a class="nav-link" href="{% url 'calendar' %}">
-                                        <i class="bi bi-calendar-week"></i> Календарь
-                                    </a>
-                                </li>
-                                <li class="nav-item">
-                                    <a class="nav-link" href="{% url 'specialists_overview' %}">
-                                        <i class="bi bi-people"></i> График специалистов
-                                    </a>
-                                </li>
-                                <li class="nav-item">
-                                    <a class="nav-link" href="{% url 'deleted_bookings' %}">
-                                        <i class="bi bi-archive"></i> Удаленные бронирования
-                                    </a>
-                                </li>
-                                {% endif %}
-                            {% endfor %}
-                            {% for group in user.groups.all %}
-                                {% if group.name == 'Specialist' %}
-                                <li class="nav-item">
-                                    <a class="nav-link" href="{% url 'my_schedule' %}">
-                                        <i class="bi bi-clock-history"></i> Мои записи
-                                    </a>
-                                </li>
-                                <li class="nav-item">
-                                    <a class="nav-link" href="{% url 'my_working_hours' %}">
-                                        <i class="bi bi-calendar2-week"></i> Рабочее время
-                                    </a>
-                                </li>
-                                {% endif %}
-                            {% endfor %}
-                        {% endif %}
+                    {% if is_admin_role %}
+                    <li class="nav-item">
+                        <a class="nav-link" href="{% url 'calendar' %}"><i class="bi bi-calendar-week"></i> Календарь</a>
+                    </li>
+                    <li class="nav-item">
+                        <a class="nav-link" href="{% url 'specialists_overview' %}"><i class="bi bi-people"></i> График специалистов</a>
+                    </li>
+                    <li class="nav-item">
+                        <a class="nav-link" href="{% url 'reports' %}"><i class="bi bi-graph-up"></i> Отчёты</a>
+                    </li>
+                    <li class="nav-item">
+                        <a class="nav-link" href="{% url 'deleted_bookings' %}"><i class="bi bi-archive"></i> Удалённые</a>
+                    </li>
+                    {% endif %}
+                    {% if is_specialist_role %}
+                    <li class="nav-item">
+                        <a class="nav-link" href="{% url 'my_schedule' %}"><i class="bi bi-clock-history"></i> Мои записи</a>
+                    </li>
+                    <li class="nav-item">
+                        <a class="nav-link" href="{% url 'my_working_hours' %}"><i class="bi bi-calendar2-week"></i> Рабочее время</a>
+                    </li>
                     {% endif %}
                 </ul>
                 <ul class="navbar-nav">
@@ -256,21 +224,17 @@
                                 <i class="bi bi-person-circle"></i> {{ user.username }}
                             </a>
                             <ul class="dropdown-menu">
-                                {% if user.is_superuser %}
-                                <li><a class="dropdown-item" href="{% url 'reports' %}">
-                                    <i class="bi bi-graph-up"></i> Отчеты
-                                </a></li>
-                                <li><a class="dropdown-item" href="{% url 'manage_schedules' %}">
-                                    <i class="bi bi-calendar-check"></i> Графики
-                                </a></li>
-                                <li><hr class="dropdown-divider"></li>
-                                {% endif %}
                                 <li><a class="dropdown-item" href="{% url 'api_keys_profile' %}">
                                     <i class="bi bi-key"></i> API-ключи
                                 </a></li>
+                                <li><a class="dropdown-item" href="{% url 'password_change' %}">
+                                    <i class="bi bi-shield-lock"></i> Сменить пароль
+                                </a></li>
+                                {% if user.is_staff %}
                                 <li><a class="dropdown-item" href="{% url 'admin:index' %}">
                                     <i class="bi bi-gear"></i> Админ-панель
                                 </a></li>
+                                {% endif %}
                                 <li><hr class="dropdown-divider"></li>
                                 <li>
                                     <form method="post" action="{% url 'logout' %}" style="display: inline;">

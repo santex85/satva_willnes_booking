@@ -8,6 +8,7 @@ export DJANGO_ALLOWED_HOSTS=your-domain.com,www.your-domain.com
 """
 
 from .base import *  # noqa: F401,F403
+from .base import env_bool, env_str
 import os
 import logging
 
@@ -35,15 +36,25 @@ ALLOWED_HOSTS = [host.strip() for host in ALLOWED_HOSTS if host.strip()]
 # Security settings
 # Для работы через Nginx reverse proxy
 SECURE_PROXY_SSL_HEADER = ('HTTP_X_FORWARDED_PROTO', 'https')
-SECURE_SSL_REDIRECT = os.environ.get('SECURE_SSL_REDIRECT', 'False').lower() == 'true'
-SESSION_COOKIE_SECURE = os.environ.get('SESSION_COOKIE_SECURE', 'False').lower() == 'true'
-CSRF_COOKIE_SECURE = os.environ.get('CSRF_COOKIE_SECURE', 'False').lower() == 'true'
+# Сайт работает только по HTTPS (nginx терминирует TLS и передаёт X-Forwarded-Proto),
+# поэтому безопасные значения включены по умолчанию; env может их явно выключить.
+SECURE_SSL_REDIRECT = env_bool('SECURE_SSL_REDIRECT', True)
+SESSION_COOKIE_SECURE = env_bool('SESSION_COOKIE_SECURE', True)
+CSRF_COOKIE_SECURE = env_bool('CSRF_COOKIE_SECURE', True)
 SECURE_BROWSER_XSS_FILTER = True
 SECURE_CONTENT_TYPE_NOSNIFF = True
 X_FRAME_OPTIONS = 'DENY'
-SECURE_HSTS_SECONDS = 31536000 if SECURE_SSL_REDIRECT else 0
-SECURE_HSTS_INCLUDE_SUBDOMAINS = SECURE_SSL_REDIRECT
-SECURE_HSTS_PRELOAD = SECURE_SSL_REDIRECT
+# HSTS: 30 дней без поддоменов и preload — осторожное включение, можно увеличить через env.
+SECURE_HSTS_SECONDS = int(env_str('SECURE_HSTS_SECONDS', str(30 * 24 * 3600))) if SECURE_SSL_REDIRECT else 0
+SECURE_HSTS_INCLUDE_SUBDOMAINS = False
+SECURE_HSTS_PRELOAD = False
+# Осознанно без includeSubDomains и preload (их трудно отменить) — не считаем это предупреждением.
+SILENCED_SYSTEM_CHECKS = ['security.W005', 'security.W021']
+
+if CF_TURNSTILE_SECRET_KEY.startswith('1x0000000000'):  # noqa: F405
+    logging.getLogger('django').warning(
+        'CF_TURNSTILE_* не заданы: капча на регистрации работает с тестовыми ключами и пропускает всех. '
+        'Передайте реальные ключи в контейнер (docker-compose env_file).')
 
 # Database
 # Поддержка работы в Docker (DATABASE_HOST может быть именем сервиса)

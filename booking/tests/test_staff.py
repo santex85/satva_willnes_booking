@@ -4,7 +4,6 @@ from django.contrib.auth.models import User
 from rest_framework.test import APIClient
 
 from booking.models import SpecialistProfile
-from booking.tests.utils import known_bug
 
 
 def register(client, username='newbie', password='Very-Strong-Pass-2026'):
@@ -28,7 +27,6 @@ def test_registration_creates_user_profile_and_group(client):
 
 
 @pytest.mark.django_db
-@known_bug('STAFF-1/SEC-2', 'регистрация сразу открывает доступ к данным салона через API (нет одобрения)')
 def test_registered_user_cannot_read_salon_data_before_approval(client, booking):
     register(client)
     api = APIClient()
@@ -92,7 +90,6 @@ def test_registered_specialist_sees_own_schedule(client, booking):
 
 
 @pytest.mark.django_db
-@known_bug('UI-12/LIVE-11', 'Админ без is_staff не может создавать закрытия кабинетов (роль Админ должна мочь всё)')
 def test_admin_role_can_create_cabinet_closure(admin_client_, cabinet):
     from booking.tests.factories import tomorrow_at
 

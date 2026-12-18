@@ -6,11 +6,10 @@
   * Специалист: только своё (мой график, свои API-ключи, свои брони в API);
   * Админ (группа Admin, без is_staff): всё в рабочем интерфейсе;
   * суперпользователь: всё.
-Расхождения с текущим кодом отмечены known_bug.
+Расхождения с текущим кодом отмечаются known_bug(...) из booking.tests.utils.
 """
 import pytest
 
-from booking.tests.utils import known_bug
 
 ROLES = ['anon', 'specialist', 'admin', 'superuser']
 
@@ -27,14 +26,14 @@ WEB_MATRIX = {
     '/': {'anon': LOGIN, 'specialist': {302}, 'admin': {302}, 'superuser': {302}},
     '/calendar/': {
         'anon': LOGIN,
-        'specialist': ({302, 403}, known_bug('STAFF-12', '/calendar/ открыт любому вошедшему (@login_required)')),
+        'specialist': {302, 403},
         'admin': OK, 'superuser': OK,
     },
     '/calendar/specialists/': {'anon': LOGIN, 'specialist': DENY_WEB, 'admin': OK, 'superuser': OK},
     f'/calendar/feed/?{FEED_QS}': {'anon': LOGIN, 'specialist': DENY_WEB, 'admin': OK, 'superuser': OK},
     f'/calendar/closures/?{FEED_QS}': {
         'anon': LOGIN, 'specialist': DENY_WEB,
-        'admin': (OK, known_bug('UI-12', 'закрытия кабинетов требуют is_staff, а не роль Админ')),
+        'admin': OK,
         'superuser': OK,
     },
     '/calendar/resources/specialists/': {'anon': LOGIN, 'specialist': DENY_WEB, 'admin': OK, 'superuser': OK},
@@ -45,10 +44,8 @@ WEB_MATRIX = {
     '/booking/{booking}/delete/': {'anon': LOGIN, 'specialist': DENY_WEB, 'admin': OK, 'superuser': OK},
     '/manage-schedules/': {'anon': LOGIN, 'specialist': DENY_WEB, 'admin': {302}, 'superuser': {302}},
     '/reports/': {'anon': LOGIN, 'specialist': DENY_WEB, 'admin': OK, 'superuser': OK},
-    '/my-schedule/': {
-        'anon': LOGIN, 'specialist': OK, 'admin': DENY_WEB,
-        'superuser': ({200, 302, 403}, known_bug('UI-20', 'у пользователя без профиля /my-schedule/ отдаёт 404')),
-    },
+    # Без профиля специалиста — понятная страница «нет профиля» (200) вместо 404/403.
+    '/my-schedule/': {'anon': LOGIN, 'specialist': OK, 'admin': OK, 'superuser': OK},
     '/deleted-bookings/': {'anon': LOGIN, 'specialist': DENY_WEB, 'admin': OK, 'superuser': OK},
     '/profile/api-keys/': {'anon': LOGIN, 'specialist': OK, 'admin': OK, 'superuser': OK},
     '/register/specialist/': {'anon': OK, 'specialist': {302}, 'admin': {302}, 'superuser': {302}},
@@ -57,17 +54,17 @@ WEB_MATRIX = {
 API_MATRIX = {
     '/api/v1/auth/me/': {
         'anon': DENY_API,
-        'specialist': (OK, known_bug('STAFF-2', 'MeView отдаёт 500 любому пользователю со SpecialistProfile')),
+        'specialist': OK,
         'admin': OK, 'superuser': OK,
     },
     '/api/v1/guests/': {
         'anon': DENY_API,
-        'specialist': (DENY_API, known_bug('SEC-5', 'справочник гостей (ПДн) читает любой вошедший')),
+        'specialist': DENY_API,
         'admin': OK, 'superuser': OK,
     },
     '/api/v1/guests/autocomplete/?q=Ив': {
-        'anon': (DENY_API, known_bug('SEC-4', 'анонимный AllowAny-автокомплит отдаёт имена гостей')),
-        'specialist': (DENY_API, known_bug('SEC-5', 'имена гостей доступны специалисту')),
+        'anon': DENY_API,
+        'specialist': DENY_API,
         'admin': OK, 'superuser': OK,
     },
     '/api/v1/specialists/': {'anon': DENY_API, 'specialist': OK, 'admin': OK, 'superuser': OK},
@@ -76,12 +73,12 @@ API_MATRIX = {
     f'/api/v1/calendar-feed/?{API_FEED_QS}': {'anon': DENY_API, 'specialist': OK, 'admin': OK, 'superuser': OK},
     '/api/v1/calendar-notes/': {
         'anon': DENY_API,
-        'specialist': (DENY_API, known_bug('SEC-5', 'технические заметки читает любой вошедший')),
+        'specialist': DENY_API,
         'admin': OK, 'superuser': OK,
     },
     '/api/v1/cabinet-closures/': {
         'anon': DENY_API,
-        'specialist': (DENY_API, known_bug('SEC-5', 'закрытия кабинетов читает любой вошедший')),
+        'specialist': DENY_API,
         'admin': OK, 'superuser': OK,
     },
     '/api/v1/deleted-bookings/': {'anon': DENY_API, 'specialist': DENY_API, 'admin': OK, 'superuser': OK},
@@ -94,7 +91,7 @@ API_MATRIX = {
     '/api/v1/booking-series/': {'anon': DENY_API, 'specialist': DENY_API, 'admin': OK, 'superuser': OK},
     '/api/v1/schedule-templates/': {'anon': DENY_API, 'specialist': DENY_API, 'admin': OK, 'superuser': OK},
     '/api/v1/schema/': {
-        'anon': (DENY_API, known_bug('SEC-18', 'OpenAPI-схема доступна анонимно')),
+        'anon': DENY_API,
         'specialist': OK, 'admin': OK, 'superuser': OK,
     },
 }

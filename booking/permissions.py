@@ -20,18 +20,23 @@ def is_admin_user(user):
 
 
 def is_staff_user(user):
-    if not user or not user.is_authenticated:
-        return False
-    return user.is_staff or user.is_superuser or is_admin_user(user)
+    """
+    Исторически «сотрудник» (is_staff) имел часть прав администратора. Теперь ролей две:
+    Админ (группы Admin/SuperAdmin или суперпользователь) и Специалист (есть профиль).
+    Функция оставлена для совместимости и означает «администратор».
+    """
+    return is_admin_user(user)
 
 
 def is_specialist_user(user):
+    """Специалист — у пользователя есть профиль специалиста."""
     if not user or not user.is_authenticated:
         return False
-    if not user_in_groups(user, 'Specialist') and not user.is_superuser:
-        # Специалист может быть без группы, но с профилем
-        pass
     return SpecialistProfile.objects.filter(user=user).exists()
+
+
+def has_role(user):
+    return is_admin_user(user) or is_specialist_user(user)
 
 
 class IsAdminRole(permissions.BasePermission):
@@ -56,38 +61,32 @@ class IsSpecialistRole(permissions.BasePermission):
 
 
 class IsAdminOrReadOnly(permissions.BasePermission):
-    """Чтение — любому авторизованному; запись — только Admin."""
+    """
+    Чтение — администратору и специалисту (справочники: кабинеты, услуги);
+    запись — только администратору. Пользователь без роли не получает ничего.
+    """
 
     def has_permission(self, request, view):
         if not request.user or not request.user.is_authenticated:
             return False
-        if request.method in permissions.SAFE_METHODS:
+        if is_admin_user(request.user):
             return True
-        return is_admin_user(request.user)
+        return request.method in permissions.SAFE_METHODS and is_specialist_user(request.user)
 
 
-class IsAdminOrStaffWrite(permissions.BasePermission):
-    """Чтение — авторизованным; запись — staff/admin."""
-
-    def has_permission(self, request, view):
-        if not request.user or not request.user.is_authenticated:
-            return False
-        if request.method in permissions.SAFE_METHODS:
-            return True
-        return is_staff_user(request.user)
+# Совместимость: раньше запись разрешалась is_staff. Теперь — только администратору.
+IsAdminOrStaffWrite = IsAdminOrReadOnly
 
 
 class IsAdminOrOwnSpecialistRead(permissions.BasePermission):
     """
     Admin — полный доступ.
-    Specialist — только чтение своих бронирований (фильтруется в queryset).
+    Specialist — только чтение своих данных (фильтруется в queryset).
     """
 
     def has_permission(self, request, view):
         if not request.user or not request.user.is_authenticated:
             return False
-        if is_admin_user(request.user) or is_staff_user(request.user):
+        if is_admin_user(request.user):
             return True
-        if request.method in permissions.SAFE_METHODS and is_specialist_user(request.user):
-            return True
-        return False
+        return request.method in permissions.SAFE_METHODS and is_specialist_user(request.user)

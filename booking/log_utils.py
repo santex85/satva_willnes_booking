@@ -9,13 +9,21 @@ logger = logging.getLogger(__name__)
 
 
 def get_client_ip(request):
-    """Получает IP адрес клиента из запроса"""
-    x_forwarded_for = request.META.get('HTTP_X_FORWARDED_FOR')
-    if x_forwarded_for:
-        ip = x_forwarded_for.split(',')[0]
-    else:
-        ip = request.META.get('REMOTE_ADDR')
-    return ip
+    """
+    IP клиента. За nginx берём X-Real-IP (его выставляет nginx из $remote_addr, подделать нельзя);
+    X-Forwarded-For не используем — первый адрес в нём задаёт сам клиент.
+    Невалидное значение не должно ломать запись в журнал — тогда None.
+    """
+    import ipaddress
+
+    for candidate in (request.META.get('HTTP_X_REAL_IP'), request.META.get('REMOTE_ADDR')):
+        if not candidate:
+            continue
+        try:
+            return str(ipaddress.ip_address(candidate.strip()))
+        except ValueError:
+            continue
+    return None
 
 
 def log_booking_action(booking, action, user, message, old_values=None, new_values=None, request=None):

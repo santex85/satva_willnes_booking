@@ -36,10 +36,16 @@ class ApiKeyAuthentication(BaseAuthentication):
 
         auth = get_authorization_header(request).split()
         if len(auth) == 2:
-            scheme = auth[0].lower()
-            token = auth[1].decode('utf-8')
+            try:
+                scheme = auth[0].decode('utf-8').lower()
+                token = auth[1].decode('utf-8').strip()
+            except UnicodeDecodeError:
+                return None
             if scheme == self.keyword.decode('utf-8'):
-                return token.strip()
+                return token
             if scheme == 'bearer' and token.startswith('satva_'):
-                return token.strip()
+                return token
         return None
+
+    def authenticate_header(self, request):
+        return 'Api-Key'

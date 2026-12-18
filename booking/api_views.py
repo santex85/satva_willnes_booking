@@ -9,8 +9,13 @@ from django.db.models import Count, Sum, Q
 from django.utils import timezone
 from django.shortcuts import get_object_or_404
 from rest_framework import viewsets, generics, status, mixins
-from rest_framework.decorators import action, api_view, permission_classes
-from rest_framework.permissions import IsAuthenticated, AllowAny
+from rest_framework.throttling import UserRateThrottle
+
+
+class GuestSearchThrottle(UserRateThrottle):
+    scope = 'guest_search'
+from rest_framework.decorators import action
+from rest_framework.permissions import IsAuthenticated
 from rest_framework.response import Response
 from rest_framework.views import APIView
 from rest_framework.authentication import SessionAuthentication
@@ -93,7 +98,8 @@ from .views import (
 
 logger = logging.getLogger(__name__)
 
-API_AUTH_CLASSES = [JWTAuthentication, ApiKeyAuthentication, SessionAuthentication]
+# API-ключ проверяется первым: «Bearer satva_…» иначе перехватывает JWT.
+API_AUTH_CLASSES = [ApiKeyAuthentication, JWTAuthentication, SessionAuthentication]
 
 
 # ---------------------------------------------------------------------------
@@ -153,6 +159,7 @@ class ServiceVariantViewSet(viewsets.ModelViewSet):
 
 
 class SpecialistViewSet(viewsets.ModelViewSet):
+    """Администратор видит всех специалистов, специалист — только свой профиль."""
     queryset = SpecialistProfile.objects.select_related('user').prefetch_related(
         'services_can_perform', 'schedules'
     ).all().order_by('full_name')
@@ -160,6 +167,12 @@ class SpecialistViewSet(viewsets.ModelViewSet):
     permission_classes = [IsAdminOrReadOnly]
     search_fields = ['full_name', 'user__username', 'user__email']
     ordering_fields = ['full_name', 'id']
+
+    def get_queryset(self):
+        qs = super().get_queryset()
+        if is_admin_user(self.request.user):
+            return qs
+        return qs.filter(user=self.request.user)
 
 
 class SpecialistScheduleViewSet(viewsets.ReadOnlyModelViewSet):
@@ -172,6 +185,12 @@ class SpecialistScheduleViewSet(viewsets.ReadOnlyModelViewSet):
     permission_classes = [IsAdminOrReadOnly]
     filterset_fields = ['specialist', 'day_of_week']
     ordering_fields = ['day_of_week', 'id']
+
+    def get_queryset(self):
+        qs = super().get_queryset()
+        if is_admin_user(self.request.user):
+            return qs
+        return qs.filter(specialist__user=self.request.user)
 
 
 class SpecialistScheduleExceptionViewSet(mixins.ListModelMixin, mixins.RetrieveModelMixin,
@@ -261,16 +280,20 @@ class ScheduleTemplateViewSet(viewsets.ModelViewSet):
 
 
 class GuestViewSet(viewsets.ModelViewSet):
+    """Справочник гостей (персональные данные) — только администраторам."""
     queryset = Guest.objects.all().order_by('display_name')
     serializer_class = GuestSerializer
-    permission_classes = [IsAdminOrReadOnly]
+    permission_classes = [IsAdminRole]
     search_fields = ['display_name', 'normalized_name']
     ordering_fields = ['display_name', 'created_at', 'id']
 
-    @action(detail=False, methods=['get'], url_path='autocomplete')
+    @action(detail=False, methods=['get'], url_path='autocomplete', throttle_classes=[GuestSearchThrottle])
     def autocomplete(self, request):
         query = request.query_params.get('q', '').strip()
-        limit = int(request.query_params.get('limit', 10))
+        try:
+            limit = max(1, min(50, int(request.query_params.get('limit', 10))))
+        except (TypeError, ValueError):
+            limit = 10
         if not query or len(query) < 2:
             return Response([])
 
@@ -539,7 +562,7 @@ class BookingSeriesViewSet(viewsets.ModelViewSet):
 class CalendarNoteViewSet(viewsets.ModelViewSet):
     queryset = CalendarNote.objects.select_related('created_by').all().order_by('start_time')
     serializer_class = CalendarNoteSerializer
-    permission_classes = [IsAdminOrStaffWrite]
+    permission_classes = [IsAdminRole]
     filter_backends = [DjangoFilterBackend, OrderingFilter]
     ordering_fields = ['start_time', 'id']
 
@@ -563,7 +586,7 @@ class CalendarNoteViewSet(viewsets.ModelViewSet):
 class CabinetClosureViewSet(viewsets.ModelViewSet):
     queryset = CabinetClosure.objects.select_related('cabinet', 'created_by').all().order_by('-start_time')
     serializer_class = CabinetClosureSerializer
-    permission_classes = [IsAdminOrStaffWrite]
+    permission_classes = [IsAdminRole]
     filterset_fields = ['cabinet']
     ordering_fields = ['start_time', 'id']
 
@@ -690,7 +713,7 @@ class MeView(APIView):
             'roles': roles,
             'specialist': SpecialistProfileSerializer(specialist).data if specialist else None,
         }
-        return Response(MeSerializer(data).data)
+        return Response(data)
 
 
 class UserApiKeyViewSet(viewsets.GenericViewSet, mixins.ListModelMixin, mixins.CreateModelMixin, mixins.DestroyModelMixin):
@@ -710,8 +733,15 @@ class UserApiKeyViewSet(viewsets.GenericViewSet, mixins.ListModelMixin, mixins.C
             return UserApiKeyCreateSerializer
         return UserApiKeySerializer
 
+    def _forbid_key_management_by_key(self, request):
+        if isinstance(request.auth, UserApiKey):
+            from rest_framework.exceptions import PermissionDenied
+            raise PermissionDenied('Управлять API-ключами можно только после входа по паролю (сессия или JWT), '
+                                   'а не по API-ключу.')
+
     @extend_schema(request=UserApiKeyCreateSerializer, responses={201: UserApiKeySerializer})
     def create(self, request, *args, **kwargs):
+        self._forbid_key_management_by_key(request)
         serializer = UserApiKeyCreateSerializer(data=request.data)
         serializer.is_valid(raise_exception=True)
         api_key = UserApiKey.create_for_user(
@@ -725,6 +755,7 @@ class UserApiKeyViewSet(viewsets.GenericViewSet, mixins.ListModelMixin, mixins.C
         return Response(data, status=status.HTTP_201_CREATED)
 
     def perform_destroy(self, instance):
+        self._forbid_key_management_by_key(self.request)
         if not instance.is_active:
             return
         instance.is_active = False
@@ -813,8 +844,11 @@ class SpecialistsForServiceView(APIView):
 
 
 class CalendarFeedAPIView(APIView):
-    """Объединённый фид событий для календаря (брони + заметки + закрытия)."""
-    permission_classes = [IsAdminOrStaffWrite]
+    """
+    Объединённый фид событий для календаря.
+    Администратор — все брони, заметки и закрытия; специалист — только свои брони.
+    """
+    permission_classes = [IsAdminOrOwnSpecialistRead]
 
     def get(self, request):
         serializer = CalendarFeedQuerySerializer(data=request.query_params)
@@ -828,9 +862,12 @@ class CalendarFeedAPIView(APIView):
 
         events = []
 
+        is_admin = is_admin_user(request.user)
         bookings = Booking.objects.filter(
             start_time__range=[start_date, end_date]
         ).select_related('service_variant', 'specialist', 'cabinet')
+        if not is_admin:
+            bookings = bookings.filter(specialist__user=request.user)
         for b in bookings:
             end_time = b.start_time + datetime.timedelta(minutes=b.service_variant.duration_minutes)
             specialist_short = b.specialist.full_name.split()[0]
@@ -849,7 +886,7 @@ class CalendarFeedAPIView(APIView):
                 'seriesId': b.series_id,
             })
 
-        notes = CalendarNote.objects.filter(start_time__lt=end_date, end_time__gt=start_date)
+        notes = CalendarNote.objects.filter(start_time__lt=end_date, end_time__gt=start_date) if is_admin else []
         for note in notes:
             raw = (note.comment or '').strip()
             title = (raw[:50] + '…') if len(raw) > 50 else (raw or 'Техническая запись')
@@ -863,7 +900,7 @@ class CalendarFeedAPIView(APIView):
                 'comment': note.comment,
             })
 
-        if is_staff_user(request.user):
+        if is_admin:
             closures = CabinetClosure.objects.filter(
                 start_time__lt=end_date, end_time__gt=start_date
             ).select_related('cabinet')
@@ -920,46 +957,3 @@ class ReportSummaryView(APIView):
             'by_specialist': by_specialist,
             'by_service': by_service,
         })
-
-
-# Совместимость: старый guest autocomplete без авторизации
-@api_view(['GET'])
-@permission_classes([AllowAny])
-def guest_autocomplete_view(request):
-    """
-    Legacy endpoint: GET /api/v1/guests/autocomplete/?q=
-    (также доступен через GuestViewSet.autocomplete с авторизацией)
-    """
-    query = request.GET.get('q', '').strip()
-    limit = int(request.GET.get('limit', 10))
-    if not query or len(query) < 2:
-        return Response([])
-
-    normalized_query = normalize_guest_name(query)
-    if len(query) <= 3:
-        guests = Guest.objects.filter(
-            Q(normalized_name__icontains=query) |
-            Q(display_name__icontains=query) |
-            Q(normalized_name__icontains=normalized_query)
-        ).distinct().order_by('display_name')[:limit]
-    else:
-        similar = find_similar_guests(query, threshold=0.5, limit=limit)
-        exact = Guest.objects.filter(
-            Q(normalized_name__istartswith=normalized_query) |
-            Q(display_name__istartswith=query)
-        ).exclude(id__in=[g.id for g in similar]).distinct()[: max(0, limit - len(similar))]
-        guests = list(similar) + list(exact)
-
-    results = []
-    seen = set()
-    for guest in list(guests)[:limit]:
-        if guest.id in seen:
-            continue
-        seen.add(guest.id)
-        results.append({
-            'id': guest.id,
-            'display_name': guest.display_name,
-            'normalized_name': guest.normalized_name,
-            'booking_count': guest.bookings.count(),
-        })
-    return Response(results)

@@ -418,11 +418,19 @@ def my_schedule_view(request):
         booking.service_end = booking.start_time + datetime.timedelta(minutes=booking.service_variant.duration_minutes)
         bookings_by_date.setdefault(timezone.localtime(booking.start_time).date(), []).append(booking)
 
+    from .availability import get_day_availability
+
     real_today = timezone.localdate()
+    weekly = list(specialist.schedules.all())
+    exceptions = list(specialist.schedule_exceptions.filter(start_date__lte=week_end, end_date__gte=today))
     week_days = []
     for i in range(7):
         day = today + datetime.timedelta(days=i)
-        week_days.append({'date': day, 'bookings': bookings_by_date.get(day, []), 'is_today': day == real_today})
+        week_days.append({
+            'date': day, 'bookings': bookings_by_date.get(day, []), 'is_today': day == real_today,
+            # Часы работы на день: специалист сразу видит, что выходной или отпуск сохранились.
+            'availability': get_day_availability(specialist, day, weekly=weekly, exceptions=exceptions),
+        })
 
     total_bookings = sum(1 for b in bookings if b.status != 'canceled')
 
@@ -912,8 +920,23 @@ def select_slot_view(request):
     
     # Преобразуем в список и сортируем по имени специалиста
     grouped_slots = sorted(slots_by_specialist.values(), key=lambda x: x['specialist'].full_name)
-    
+
+    # Кто выполняет услугу, но в этот день не принимает, — с причиной (ресепшн видит, почему мастера нет).
+    from .availability import get_day_availability
+    unavailable = []
+    for specialist in (SpecialistProfile.objects.active()
+                       .filter(services_can_perform=service_variant.service)
+                       .exclude(pk__in=slots_by_specialist.keys())
+                       .prefetch_related('schedules').order_by('full_name')):
+        day = get_day_availability(specialist, date)
+        if day.is_day_off:
+            reason = day.summary()
+        else:
+            reason = f'работает {day.summary()}, свободного времени нет'
+        unavailable.append({'specialist': specialist, 'reason': reason})
+
     context = {
+        'unavailable_specialists': unavailable,
         'slots': available_slots,  # Оставляем для обратной совместимости
         'grouped_slots': grouped_slots,  # Новая структура для группировки
         'form_data': request.GET,

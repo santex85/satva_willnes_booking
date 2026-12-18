@@ -44,6 +44,26 @@ class DayAvailability:
             return 'график не задан' if self.no_schedule and not self.off_reasons else 'выходной'
         return ', '.join(f'{a:%H:%M}–{b:%H:%M}' for a, b in self.intervals)
 
+    @property
+    def notes(self):
+        """Причины изменений дня для людей: «к врачу», «отпуск», «особые часы»; без «выходной по графику»."""
+        result = []
+        for reason in self.off_reasons:
+            if reason in ('выходной по графику', 'выходной'):
+                continue
+            if reason.startswith('особые часы'):
+                # «особые часы 10:00–14:00, обучение» -> «особые часы, обучение» (время уже в label)
+                rest = reason.split(',', 1)[1].strip() if ',' in reason else ''
+                reason = 'особые часы' + (f', {rest}' if rest else '')
+            result.append(reason)
+        return result
+
+    def summary(self):
+        """Одна строка для экранов: «09:00–20:00», «выходной · к врачу», «09:00–15:00 · 15:00–16:00, врач»."""
+        text = self.label()
+        notes = self.notes
+        return f'{text} · {"; ".join(notes)}' if notes else text
+
 
 def _subtract(intervals, cut_start, cut_end):
     result = []

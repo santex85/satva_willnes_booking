@@ -39,7 +39,7 @@
                         <div class="col-md-6">
                             <strong>Статус:</strong><br>
                             <span class="badge bg-{% if booking_data.status == 'paid' %}success{% elif booking_data.status == 'completed' %}info{% elif booking_data.status == 'canceled' %}warning{% else %}primary{% endif %}">
-                                {{ booking_data.status|default:"—" }}
+                                {{ status_display }}
                             </span>
                         </div>
                     </div>
@@ -82,7 +82,7 @@
                     <div class="alert alert-info">
                         <h5 class="h6"><i class="bi bi-calendar-week"></i> Серия бронирований</h5>
                         <p class="mb-0 small">
-                            <strong>Частота:</strong> {{ deleted_booking.series_data.frequency }}<br>
+                            <strong>Частота:</strong> {{ frequency_display }}<br>
                             <strong>Интервал:</strong> {{ deleted_booking.series_data.interval }}<br>
                             {% if deleted_booking.series_data.occurrence_count %}
                             <strong>Количество:</strong> {{ deleted_booking.series_data.occurrence_count }}

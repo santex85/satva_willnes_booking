@@ -13,6 +13,12 @@
         <h4 class="mb-0 h5"><i class="bi bi-filter"></i> Фильтр отчетов</h4>
     </div>
     <div class="card-body">
+        {% if form.is_bound and form.errors %}
+        <div class="alert alert-danger" role="alert">
+            {% for error in form.non_field_errors %}{{ error }}<br>{% endfor %}
+            {% for field in form %}{% for error in field.errors %}{{ field.label }}: {{ error }}<br>{% endfor %}{% endfor %}
+        </div>
+        {% endif %}
         <form method="GET" action="{% url 'reports' %}" class="row g-3">
             <div class="col-12 col-md-4">
                 {{ form.start_date.label_tag }}
@@ -160,9 +166,9 @@
                         </thead>
                         <tbody id="reports-guest-tbody">
                             {% for g in guest_statistics %}
-                            <tr class="guest-row" data-guest-name="{{ g.guest_name|escapejs }}">
+                            <tr class="guest-row" data-guest-name="{{ g.guest_name }}">
                                 <td class="align-top">
-                                    <input type="checkbox" class="form-check-input guest-merge-cb" value="{{ g.guest_name|escapejs }}" aria-label="Объединить гостя">
+                                    <input type="checkbox" class="form-check-input guest-merge-cb" value="{{ g.guest_name }}" aria-label="Объединить гостя">
                                 </td>
                                 <td class="align-top">{{ forloop.counter }}</td>
                                 <td class="align-top">
@@ -176,7 +182,7 @@
                                             {% endif %}
                                             <i class="bi bi-chevron-down guest-chevron"></i>
                                         </button>
-                                        <a href="{% url 'download_guest_report' %}?start_date={{ request.GET.start_date|default:'' }}&end_date={{ request.GET.end_date|default:'' }}&guest_names={{ g.guest_name|urlencode }}" class="btn btn-sm btn-success guest-download-btn" data-guest-name="{{ g.guest_name|escapejs }}" title="Скачать отчёт по гостю">
+                                        <a href="{% url 'download_guest_report' %}?start_date={{ request.GET.start_date|default:'' }}&end_date={{ request.GET.end_date|default:'' }}&guest_name={{ g.guest_name|urlencode }}" class="btn btn-sm btn-success guest-download-btn" data-guest-name="{{ g.guest_name }}" title="Скачать отчёт по гостю">
                                             <i class="bi bi-download"></i>
                                         </a>
                                     </div>
@@ -201,7 +207,7 @@
                                     <div class="collapse" id="guest-detail-{{ forloop.counter }}">
                                         <div class="p-3 bg-light">
                                             <div class="d-flex justify-content-end mb-2">
-                                                <a href="{% url 'download_guest_report' %}?start_date={{ form.start_date.value|default:request.GET.start_date|default:'' }}&end_date={{ form.end_date.value|default:request.GET.end_date|default:'' }}&guest_names={{ g.guest_name|urlencode }}" class="btn btn-sm btn-success guest-download-btn" data-guest-name="{{ g.guest_name|escapejs }}">
+                                                <a href="{% url 'download_guest_report' %}?start_date={{ form.start_date.value|default:request.GET.start_date|default:'' }}&end_date={{ form.end_date.value|default:request.GET.end_date|default:'' }}&guest_name={{ g.guest_name|urlencode }}" class="btn btn-sm btn-success guest-download-btn" data-guest-name="{{ g.guest_name }}">
                                                     <i class="bi bi-download"></i> Скачать отчёт по гостю
                                                 </a>
                                             </div>

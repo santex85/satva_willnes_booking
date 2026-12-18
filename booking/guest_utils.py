@@ -3,7 +3,8 @@
 """
 import re
 from typing import List, Tuple, Dict
-from django.db.models import Q, Count
+from django.db.models import CharField, Count, F, Q, Value
+from django.db.models.functions import Cast, Concat
 from django.db import transaction
 from .models import Guest, Booking
 
@@ -44,62 +45,27 @@ def normalize_guest_name(name: str) -> str:
 
 def calculate_similarity(name1: str, name2: str) -> float:
     """
-    Вычисляет схожесть двух имен (0.0 - 1.0).
-    Использует простой алгоритм на основе нормализации и расстояния Левенштейна.
-    
-    Args:
-        name1: Первое имя
-        name2: Второе имя
-        
-    Returns:
-        Коэффициент схожести от 0.0 (совсем не похожи) до 1.0 (идентичны)
+    Схожесть двух имён гостей (0.0–1.0) для ПОДСКАЗОК о возможных дублях.
+
+    Сравниваются строки (порядок букв важен) с учётом перестановки слов
+    («Иван Иванов» = «Иванов Иван»). Раньше сравнивались наборы букв, и разные люди
+    («Daniel Smith» / «Daniela Smith», «Maria Lopez» / «Mario Lopez») получали 1.0.
+    Решение о слиянии всегда принимает человек.
     """
+    from difflib import SequenceMatcher
+
     norm1 = normalize_guest_name(name1).lower()
     norm2 = normalize_guest_name(name2).lower()
-    
-    # Если после нормализации идентичны - 100% схожесть
-    if norm1 == norm2:
-        return 1.0
-    
-    # Простой алгоритм схожести на основе общих символов
-    # Можно заменить на более продвинутый (fuzzywuzzy, difflib)
     if not norm1 or not norm2:
         return 0.0
-    
-    # Подсчет общих символов
-    set1 = set(norm1.replace(' ', ''))
-    set2 = set(norm2.replace(' ', ''))
-    
-    if not set1 or not set2:
-        return 0.0
-    
-    intersection = len(set1 & set2)
-    union = len(set1 | set2)
-    
-    if union == 0:
-        return 0.0
-    
-    # Jaccard similarity для символов
-    char_similarity = intersection / union
-    
-    # Учитываем порядок слов
-    words1 = norm1.split()
-    words2 = norm2.split()
-    
-    if not words1 or not words2:
-        return char_similarity * 0.7
-    
-    # Проверка на перестановку слов (Иван Иванов vs Иванов Иван)
-    if set(words1) == set(words2):
-        return max(char_similarity, 0.85)  # Высокая схожесть при перестановке
-    
-    # Проверка на частичное совпадение слов
-    common_words = set(words1) & set(words2)
-    if common_words:
-        word_similarity = len(common_words) / max(len(words1), len(words2))
-        return max(char_similarity, word_similarity * 0.9)
-    
-    return char_similarity * 0.7
+    if norm1 == norm2:
+        return 1.0
+    sorted1 = ' '.join(sorted(norm1.split()))
+    sorted2 = ' '.join(sorted(norm2.split()))
+    if sorted1 == sorted2:
+        return 0.95  # перестановка слов
+    return round(max(SequenceMatcher(None, norm1, norm2).ratio(),
+                     SequenceMatcher(None, sorted1, sorted2).ratio()) * 0.95, 4)
 
 
 def find_similar_guests(name: str, threshold: float = 0.8, limit: int = 10) -> List[Guest]:
@@ -189,6 +155,11 @@ def find_duplicate_groups(threshold: float = 0.85) -> List[Dict]:
             if other_guest.id == guest.id or other_guest.id in processed:
                 continue
             
+            # Быстрый отсев заведомо разных имён до точного сравнения (иначе O(n²) медленно).
+            from difflib import SequenceMatcher
+            if SequenceMatcher(None, guest.display_name.lower(), other_guest.display_name.lower()).real_quick_ratio() \
+                    < threshold:
+                continue
             similarity = calculate_similarity(guest.display_name, other_guest.display_name)
             if similarity >= threshold:
                 similar_guests.append(other_guest)
@@ -217,48 +188,60 @@ def find_duplicate_groups(threshold: float = 0.85) -> List[Dict]:
     return groups
 
 
+def models_concat_id():
+    """Временное уникальное значение normalized_name для гостей, которые сейчас будут удалены."""
+    return Concat(Value('__merged__'), Cast(F('id'), CharField()))
+
+
+class GuestMergeError(ValueError):
+    """Слияние невозможно (например, выбранное имя уже занято другим гостем)."""
+
+
 @transaction.atomic
-def merge_guests(primary_guest: Guest, duplicate_guests: List[Guest], primary_display_name: str = None) -> int:
+def merge_guests(primary_guest: Guest, duplicate_guests: List[Guest], primary_display_name: str = None,
+                 user=None) -> int:
     """
-    Объединяет дублирующихся гостей в одного основного.
-    
-    Все бронирования от duplicate_guests переносятся на primary_guest.
-    После объединения duplicate_guests удаляются.
-    
-    Args:
-        primary_guest: Основной гость, к которому будут перенесены бронирования
-        duplicate_guests: Список гостей-дублей для объединения
-        primary_display_name: Имя для отображения (если нужно изменить)
-        
-    Returns:
-        Количество перенесенных бронирований
+    Объединяет гостей-дублей в основного.
+
+    * Дубли без повторов и без самого основного (раньше «слияние с собой» удаляло гостя).
+    * Новое имя основного меняет и display_name, и normalized_name; если такое имя уже у другого
+      гостя (не из сливаемых) — GuestMergeError, ничего не меняется.
+    * Все брони основного и дублей (и старые брони без карточки с именами дублей) получают
+      единое имя; каждое изменение пишется в историю брони.
+    Возвращает количество перенесённых на основного броней.
     """
-    if not duplicate_guests:
-        return 0
-    
-    # Обновляем display_name основного гостя, если указано
+    from .models import BookingLog
+
+    primary_guest = Guest.objects.select_for_update().get(pk=primary_guest.pk)
+    duplicates = {g.pk: g for g in duplicate_guests if g.pk != primary_guest.pk}
+    duplicate_list = list(Guest.objects.select_for_update().filter(pk__in=list(duplicates)))
+    duplicate_ids = [g.pk for g in duplicate_list]
+
     if primary_display_name and primary_display_name.strip():
-        primary_guest.display_name = primary_display_name.strip()
-        primary_guest.save(update_fields=['display_name'])
-    
-    # Обновляем все бронирования: и guest, и guest_name
-    bookings_updated = Booking.objects.filter(
-        guest__in=duplicate_guests
-    ).update(
-        guest=primary_guest,
-        guest_name=primary_guest.display_name  # Обновляем и старое поле для совместимости
-    )
-    
-    # Также обновляем бронирования, которые еще используют старое поле guest_name
-    # (для старых данных, где guest может быть null)
-    all_duplicate_names = [g.display_name for g in duplicate_guests]
-    Booking.objects.filter(
-        guest__isnull=True,
-        guest_name__in=all_duplicate_names
-    ).update(guest_name=primary_guest.display_name)
-    
-    # Удаляем дублирующихся гостей
-    guest_ids = [g.id for g in duplicate_guests]
-    deleted_count = Guest.objects.filter(id__in=guest_ids).delete()[0]
-    
-    return bookings_updated
+        display = ' '.join(primary_display_name.split())
+        normalized = normalize_guest_name(display)
+        taken = Guest.objects.filter(normalized_name=normalized).exclude(pk__in=[primary_guest.pk, *duplicate_ids])
+        if taken.exists():
+            raise GuestMergeError(f'Имя «{display}» уже у другого гостя — выберите другое или объедините и его.')
+        # Сначала освобождаем normalized_name у дублей (уникальный индекс), затем переименовываем основного.
+        Guest.objects.filter(pk__in=duplicate_ids).update(normalized_name=models_concat_id())
+        primary_guest.display_name = display
+        primary_guest.normalized_name = normalized
+        primary_guest.save(update_fields=['display_name', 'normalized_name', 'updated_at'])
+
+    name = primary_guest.display_name
+    affected = list(Booking.objects.filter(
+        Q(guest_id__in=[primary_guest.pk, *duplicate_ids])
+        | Q(guest__isnull=True, guest_name__in=[g.display_name for g in duplicate_list])
+    ).values_list('pk', 'guest_name', 'guest_id'))
+    moved = sum(1 for _pk, _n, gid in affected if gid != primary_guest.pk)
+    Booking.objects.filter(pk__in=[pk for pk, *_ in affected]).update(guest=primary_guest, guest_name=name)
+    BookingLog.objects.bulk_create([
+        BookingLog(booking_id=pk, booking_ref_id=pk, action='updated', user=user,
+                   message=f'Гость объединён: «{old}» → «{name}»',
+                   old_values={'guest_name': old, 'guest_id': gid},
+                   new_values={'guest_name': name, 'guest_id': primary_guest.pk})
+        for pk, old, gid in affected if old != name or gid != primary_guest.pk
+    ])
+    Guest.objects.filter(pk__in=duplicate_ids).delete()
+    return moved

@@ -328,20 +328,43 @@ class GuestViewSet(viewsets.ModelViewSet):
 
     @action(detail=False, methods=['get'], url_path='duplicates', permission_classes=[IsAdminRole])
     def duplicates(self, request):
-        threshold = float(request.query_params.get('threshold', 0.85))
-        groups = find_duplicate_groups(threshold=threshold)
+        try:
+            threshold = min(1.0, max(0.5, float(request.query_params.get('threshold', 0.85))))
+        except (TypeError, ValueError):
+            threshold = 0.85
+        brief = lambda g: {'id': g.pk, 'display_name': g.display_name,  # noqa: E731
+                           'booking_count': getattr(g, 'booking_count', None)}
+        groups = [{
+            'primary': brief(group['primary']),
+            'duplicates': [brief(d) for d in group['duplicates']],
+            'similarity_scores': {str(k): v for k, v in group['similarity_scores'].items()},
+            'total_bookings': group['total_bookings'],
+        } for group in find_duplicate_groups(threshold=threshold)]
         return Response(groups)
+
+    def destroy(self, request, *args, **kwargs):
+        guest = self.get_object()
+        if guest.bookings.exists():
+            return Response({'detail': 'У гостя есть бронирования — удалить нельзя. Объедините его с другим гостем.',
+                             'code': 'guest_has_bookings'}, status=status.HTTP_409_CONFLICT)
+        return super().destroy(request, *args, **kwargs)
 
     @action(detail=False, methods=['post'], url_path='merge', permission_classes=[IsAdminRole])
     def merge(self, request):
         serializer = MergeGuestsSerializer(data=request.data)
         serializer.is_valid(raise_exception=True)
         primary = get_object_or_404(Guest, pk=serializer.validated_data['primary_guest_id'])
-        duplicates = list(Guest.objects.filter(pk__in=serializer.validated_data['duplicate_guest_ids']))
+        duplicate_ids = set(serializer.validated_data['duplicate_guest_ids']) - {primary.pk}
+        duplicates = list(Guest.objects.filter(pk__in=duplicate_ids))
         if not duplicates:
-            return Response({'error': 'Дубликаты не найдены'}, status=status.HTTP_400_BAD_REQUEST)
+            return Response({'detail': 'Укажите дубли, отличные от основного гостя', 'code': 'no_duplicates'},
+                            status=status.HTTP_400_BAD_REQUEST)
         display = serializer.validated_data.get('primary_display_name') or None
-        moved = merge_guests(primary, duplicates, primary_display_name=display)
+        from .guest_utils import GuestMergeError
+        try:
+            moved = merge_guests(primary, duplicates, primary_display_name=display, user=request.user)
+        except GuestMergeError as error:
+            return Response({'detail': str(error), 'code': 'name_taken'}, status=status.HTTP_409_CONFLICT)
         return Response({
             'success': True,
             'primary_guest_id': primary.id,
@@ -956,8 +979,10 @@ class ReportSummaryView(APIView):
             .annotate(count=Count('id'))
             .order_by('-count')
         )
+        # Выручка и услуги — без отменённых броней (как в веб-отчётах); разбивка по статусам — по всем.
         by_service = list(
-            qs.values('service_variant__service__name', 'service_variant__name_suffix')
+            qs.exclude(status__in=Booking.NON_BLOCKING_STATUSES)
+            .values('service_variant__service__name', 'service_variant__name_suffix')
             .annotate(count=Count('id'), revenue=Sum('service_variant__price'))
             .order_by('-count')
         )

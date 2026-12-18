@@ -8,7 +8,8 @@ from django.utils.decorators import method_decorator
 from django.forms import modelformset_factory
 from django.core.exceptions import PermissionDenied
 from django.db import transaction, models
-from django.db.models import Count, Sum, Min, Max, Avg
+from django.utils.http import content_disposition_header
+from django.db.models import Count, Sum, Min, Max, Avg, Q
 from django.utils import timezone
 from django.contrib import messages
 from django.template.loader import render_to_string
@@ -1859,199 +1860,77 @@ def reports_view(request):
                 'total_duration_minutes': minutes
             })
 
-        # Статистика по гостям (группировка по Guest модели, с fallback на guest_name)
+        # Статистика по гостям — ОДИН запрос и группировка в памяти (раньше — запросы на каждого
+        # гостя). Брони без карточки гостя, чьё нормализованное имя совпадает с карточкой из отчёта,
+        # учитываются в строке этой карточки (раньше одна бронь попадала в две строки).
         try:
-            # Разделяем бронирования на две группы: с guest и без guest
-            bookings_with_guest = bookings_filter.filter(guest__isnull=False)
-            bookings_without_guest = bookings_filter.filter(guest__isnull=True)
-            
-            # Группируем по guest для бронирований с Guest
-            guest_stats_with_guest = bookings_with_guest.values('guest').annotate(
-                visit_count=Count('id'),
-                total_amount=Sum('service_variant__price'),
-                total_duration=Sum('service_variant__duration_minutes'),
-                first_visit=Min('start_time'),
-                last_visit=Max('start_time'),
-                room_number=Max('guest_room_number'),
-            ).order_by('-total_amount')
-            
-            # Группируем по guest_name для бронирований без Guest (старые данные)
-            guest_stats_without_guest = bookings_without_guest.values('guest_name').annotate(
-                visit_count=Count('id'),
-                total_amount=Sum('service_variant__price'),
-                total_duration=Sum('service_variant__duration_minutes'),
-                first_visit=Min('start_time'),
-                last_visit=Max('start_time'),
-                room_number=Max('guest_room_number'),
-            ).order_by('-total_amount')
-            
-            # Получаем Guest объекты
-            guest_ids = [item['guest'] for item in guest_stats_with_guest]
-            guests_dict = {g.id: g for g in Guest.objects.filter(id__in=guest_ids).select_related()}
-            
-            # Список уникальных услуг по гостям
-            services_per_guest = defaultdict(list)
-            for booking in bookings_filter.select_related('guest', 'service_variant__service'):
-                if booking.guest:
-                    guest_key = booking.guest.id
-                else:
-                    guest_key = f"name_{booking.guest_name}"  # Префикс для различения
-                
-                service_name = booking.service_variant.service.name if booking.service_variant else None
-                if service_name and service_name not in services_per_guest[guest_key]:
-                    services_per_guest[guest_key].append(service_name)
+            from .guest_utils import normalize_guest_name
+
+            rows = list(bookings_filter.select_related(
+                'guest', 'service_variant__service', 'specialist', 'cabinet').order_by('start_time'))
+            by_normalized = {b.guest.normalized_name: b.guest for b in rows if b.guest_id}
+            groups = {}
+            for b in rows:
+                guest_obj = b.guest if b.guest_id else by_normalized.get(normalize_guest_name(b.guest_name or ''))
+                key = ('g', guest_obj.pk) if guest_obj else ('n', b.guest_name or 'Без имени')
+                group = groups.setdefault(key, {'guest_obj': guest_obj, 'bookings': [], 'names': set(),
+                                                'services': [], 'rooms': []})
+                group['bookings'].append(b)
+                group['names'].add(b.guest_name)
+                service_name = b.service_variant.service.name
+                if service_name not in group['services']:
+                    group['services'].append(service_name)
+                if (b.guest_room_number or '').strip():
+                    group['rooms'].append(b.guest_room_number.strip())
 
             guest_statistics = []
-            
-            # Обрабатываем гостей с Guest записью
-            for item in guest_stats_with_guest:
-                guest_id = item['guest']
-                guest_obj = guests_dict.get(guest_id)
-                if not guest_obj:
-                    continue
-                
-                minutes = item.get('total_duration') or 0
-                if minutes >= 60:
-                    hours = minutes // 60
-                    remaining_minutes = minutes % 60
-                    if remaining_minutes:
-                        duration_display = f"{hours} ч {remaining_minutes} мин"
-                    else:
-                        duration_display = f"{hours} ч"
-                else:
-                    duration_display = f"{minutes} мин"
-
-                total = item.get('total_amount') or Decimal('0')
-                count = item.get('visit_count') or 0
-                avg_check = (total / count) if count else Decimal('0')
-
-                first = item.get('first_visit')
-                last = item.get('last_visit')
-                first_local = timezone.localtime(first) if first else None
-                last_local = timezone.localtime(last) if last else None
-
-                # Собираем все варианты имен для этого гостя (для индикации объединения)
-                name_variants = set(
-                    bookings_filter.filter(guest=guest_obj)
-                    .values_list('guest_name', flat=True)
-                    .distinct()
-                )
-                name_variants.add(guest_obj.display_name)
-                
-                guest_statistics.append({
-                    'guest_name': guest_obj.display_name,
-                    'guest_id': guest_id,
-                    'guest_obj': guest_obj,
-                    'name_variants': sorted(name_variants) if len(name_variants) > 1 else None,
-                    'is_merged': len(name_variants) > 1,
-                    'room_number': (item.get('room_number') or '').strip() or None,
-                    'visit_count': count,
-                    'total_amount': total,
-                    'avg_check': avg_check,
-                    'total_duration_minutes': minutes,
-                    'total_duration_display': duration_display,
-                    'first_visit': first_local,
-                    'last_visit': last_local,
-                    'services': sorted(services_per_guest.get(guest_id, [])),
-                })
-            
-            # Обрабатываем гостей без Guest записи (старые данные)
-            for item in guest_stats_without_guest:
-                minutes = item.get('total_duration') or 0
-                if minutes >= 60:
-                    hours = minutes // 60
-                    remaining_minutes = minutes % 60
-                    if remaining_minutes:
-                        duration_display = f"{hours} ч {remaining_minutes} мин"
-                    else:
-                        duration_display = f"{hours} ч"
-                else:
-                    duration_display = f"{minutes} мин"
-
-                total = item.get('total_amount') or Decimal('0')
-                count = item.get('visit_count') or 0
-                avg_check = (total / count) if count else Decimal('0')
-
-                first = item.get('first_visit')
-                last = item.get('last_visit')
-                first_local = timezone.localtime(first) if first else None
-                last_local = timezone.localtime(last) if last else None
-
-                guest_name = item.get('guest_name') or 'Без имени'
-                guest_key = f"name_{guest_name}"
-
-                guest_statistics.append({
-                    'guest_name': guest_name,
-                    'guest_id': None,
-                    'guest_obj': None,
-                    'name_variants': None,
-                    'is_merged': False,
-                    'room_number': (item.get('room_number') or '').strip() or None,
-                    'visit_count': count,
-                    'total_amount': total,
-                    'avg_check': avg_check,
-                    'total_duration_minutes': minutes,
-                    'total_duration_display': duration_display,
-                    'first_visit': first_local,
-                    'last_visit': last_local,
-                    'services': sorted(services_per_guest.get(guest_key, [])),
-                })
-            
-            # Сортируем по total_amount
-            guest_statistics.sort(key=lambda x: x['total_amount'], reverse=True)
-
-            # Детали бронирований по каждому гостю (для аккордеона)
             guest_bookings = {}
             guest_bookings_js = {}
-            for g in guest_statistics:
-                gname = g['guest_name']
-                guest_id = g.get('guest_id')
-                
-                # Фильтруем по guest (если есть) или по guest_name
-                if guest_id:
-                    bookings_qs = bookings_filter.filter(guest_id=guest_id).select_related(
-                        'service_variant', 'service_variant__service',
-                        'specialist', 'cabinet', 'guest'
-                    ).order_by('start_time')
-                else:
-                    bookings_qs = bookings_filter.filter(guest_name=gname).select_related(
-                        'service_variant', 'service_variant__service',
-                        'specialist', 'cabinet'
-                    ).order_by('start_time')
-                blist = [
-                    {
-                        'id': b.id,
-                        'date': timezone.localtime(b.start_time).date(),
-                        'time': timezone.localtime(b.start_time).time(),
-                        'service_name': b.service_variant.service.name,
-                        'service_variant': str(b.service_variant),
-                        'specialist': b.specialist.full_name,
-                        'cabinet': b.cabinet.name,
-                        'status': b.get_status_display(),
-                        'price': b.service_variant.price,
-                        'duration_minutes': b.service_variant.duration_minutes,
-                        'guest_room_number': (b.guest_room_number or '').strip() or None,
-                    }
-                    for b in bookings_qs
-                ]
-                guest_bookings[gname] = blist
-                g['bookings'] = blist
-                guest_bookings_js[gname] = [
-                    {
-                        'id': x['id'],
-                        'date': x['date'].isoformat(),
-                        'time': x['time'].strftime('%H:%M'),
-                        'service_name': x['service_name'],
-                        'service_variant': x['service_variant'],
-                        'specialist': x['specialist'],
-                        'cabinet': x['cabinet'],
-                        'status': x['status'],
-                        'price': str(x['price']),
-                        'duration_minutes': x['duration_minutes'],
-                        'guest_room_number': x['guest_room_number'],
-                    }
-                    for x in blist
-                ]
+            for (kind, ident), group in groups.items():
+                guest_obj = group['guest_obj']
+                name = guest_obj.display_name if guest_obj else ident
+                items = group['bookings']
+                total = sum((b.service_variant.price for b in items), Decimal('0'))
+                minutes = sum(b.service_variant.duration_minutes for b in items)
+                hours, rest = divmod(minutes, 60)
+                duration_display = (f"{hours} ч {rest} мин" if rest else f"{hours} ч") if hours else f"{minutes} мин"
+                variants = set(group['names'])
+                if guest_obj:
+                    variants.add(guest_obj.display_name)
+                blist = [{
+                    'id': b.id,
+                    'date': timezone.localtime(b.start_time).date(),
+                    'time': timezone.localtime(b.start_time).time(),
+                    'service_name': b.service_variant.service.name,
+                    'service_variant': str(b.service_variant),
+                    'specialist': b.specialist.full_name,
+                    'cabinet': b.cabinet.name,
+                    'status': b.get_status_display(),
+                    'price': b.service_variant.price,
+                    'duration_minutes': b.service_variant.duration_minutes,
+                    'guest_room_number': (b.guest_room_number or '').strip() or None,
+                } for b in items]
+                guest_statistics.append({
+                    'guest_name': name,
+                    'guest_id': guest_obj.pk if guest_obj else None,
+                    'guest_obj': guest_obj,
+                    'name_variants': sorted(variants) if len(variants) > 1 else None,
+                    'is_merged': len(variants) > 1,
+                    'room_number': max(group['rooms']) if group['rooms'] else None,
+                    'visit_count': len(items),
+                    'total_amount': total,
+                    'avg_check': (total / len(items)) if items else Decimal('0'),
+                    'total_duration_minutes': minutes,
+                    'total_duration_display': duration_display,
+                    'first_visit': timezone.localtime(items[0].start_time),
+                    'last_visit': timezone.localtime(items[-1].start_time),
+                    'services': sorted(group['services']),
+                    'bookings': blist,
+                })
+                guest_bookings[name] = blist
+                guest_bookings_js[name] = [dict(x, date=x['date'].isoformat(), time=x['time'].strftime('%H:%M'),
+                                                price=str(x['price'])) for x in blist]
+            guest_statistics.sort(key=lambda x: x['total_amount'], reverse=True)
         except Exception as e:
             logger.error(f"Ошибка при вычислении статистики по гостям: {e}", exc_info=True)
             guest_statistics = []
@@ -2068,6 +1947,25 @@ def reports_view(request):
         'guest_bookings_js': guest_bookings_js,
         'has_filters': form.is_valid()
     })
+
+
+class SafeCsvWriter:
+    """
+    CSV для Excel (разделитель «;») с защитой от формул: ячейка, начинающаяся с = + - @ или
+    табуляции, получает префикс «'» — иначе имя гостя «=HYPERLINK(...)» выполнится в Excel.
+    """
+    DANGEROUS = ('=', '+', '-', '@', '\t', '\r')
+
+    def __init__(self, response):
+        self._writer = csv.writer(response, delimiter=';')
+
+    def _safe(self, value):
+        if isinstance(value, str) and value.startswith(self.DANGEROUS):
+            return "'" + value
+        return value
+
+    def writerow(self, row):
+        return self._writer.writerow([self._safe(v) for v in row])
 
 
 @admin_required
@@ -2105,11 +2003,11 @@ def download_report_view(request):
     if specialist:
         filename_parts.append(specialist.full_name.replace(' ', '_'))
     filename = '_'.join(filename_parts) + '.csv'
-    response['Content-Disposition'] = f'attachment; filename="{filename}"'
+    response['Content-Disposition'] = content_disposition_header(as_attachment=True, filename=filename)
     
     # Настраиваем CSV writer с поддержкой UTF-8 BOM для Excel
     response.write('\ufeff')  # UTF-8 BOM для корректного отображения в Excel
-    writer = csv.writer(response, delimiter=';')
+    writer = SafeCsvWriter(response)
     
     # Заголовки
     headers = [
@@ -2174,23 +2072,23 @@ def download_guest_report_view(request):
     
     start = form.cleaned_data['start_date']
     end = form.cleaned_data['end_date']
-    guest_names_param = request.GET.get('guest_names', '')
-    
-    if not guest_names_param:
-        messages.error(request, 'Не указаны имена гостей')
-        return redirect('reports')
-    
-    # Парсим список имён гостей (могут быть объединённые через + или запятую)
-    guest_names = [name.strip() for name in guest_names_param.replace('+', ',').split(',') if name.strip()]
-    
+    # Имена гостей: повторяющийся параметр guest_name (имена могут содержать запятые и «+»);
+    # старый формат guest_names=«a,b» поддерживается для уже открытых страниц.
+    guest_names = [n.strip() for n in request.GET.getlist('guest_name') if n.strip()]
+    if not guest_names:
+        legacy = request.GET.get('guest_names', '')
+        guest_names = [n.strip() for n in legacy.split(',') if n.strip()]
+
     if not guest_names:
         messages.error(request, 'Не указаны имена гостей')
         return redirect('reports')
     
     # Получаем бронирования для указанных гостей
+    from .guest_utils import normalize_guest_name
+    normalized = [normalize_guest_name(n) for n in guest_names]
     bookings_query = Booking.objects.filter(
+        Q(guest_name__in=guest_names) | Q(guest__normalized_name__in=normalized),
         start_time__date__range=[start, end],
-        guest_name__in=guest_names
     ).exclude(status='canceled').select_related(
         'service_variant', 'service_variant__service',
         'specialist', 'cabinet'
@@ -2204,11 +2102,11 @@ def download_guest_report_view(request):
     if len(guest_names) > 2:
         guest_name_safe += '_и_др'
     filename = f'otchet_gost_{guest_name_safe}_{start.strftime("%Y-%m-%d")}_{end.strftime("%Y-%m-%d")}.csv'
-    response['Content-Disposition'] = f'attachment; filename="{filename}"'
+    response['Content-Disposition'] = content_disposition_header(as_attachment=True, filename=filename)
     
     # Настраиваем CSV writer с поддержкой UTF-8 BOM для Excel
     response.write('\ufeff')  # UTF-8 BOM для корректного отображения в Excel
-    writer = csv.writer(response, delimiter=';')
+    writer = SafeCsvWriter(response)
     
     # Заголовки (дата, время, гость, услуга, специалист, стоимость)
     headers = [
@@ -2243,124 +2141,71 @@ def download_guest_report_view(request):
     writer.writerow([])  # Пустая строка
     writer.writerow(['ИТОГО:', '', '', '', '', str(total_cost).replace('.', ',')])
     
-    logger.info(f"Guest report downloaded: period={start} to {end}, guests={guest_names}, bookings={bookings_query.count()}")
+    logger.info("Guest report downloaded: period=%s..%s, guests=%s", start, end, len(guest_names))
+    return response
 
 
 @admin_required
+@require_POST
 def merge_guests_in_db_view(request):
     """
-    API endpoint для объединения гостей в базе данных из отчетов.
-    
-    Принимает список имен гостей (guest_name) и объединяет их в одного гостя.
+    Объединение гостей из отчётов (по именам). Основной — гость с наибольшим числом броней,
+    итоговое имя — primary_display_name (если указано). Имена без карточки гостя (старые брони)
+    сначала получают карточку. Одно и то же лицо, записанное по-разному («John Smith» /
+    «john smith»), — не ошибка: имена просто приводятся к одному виду.
     """
-    from .guest_utils import normalize_guest_name, merge_guests
     import json
-    
-    logger = logging.getLogger(__name__)
-    
-    if request.method != 'POST':
-        return JsonResponse({'success': False, 'error': 'Только POST запросы'}, status=405)
-    
+
+    from .guest_utils import GuestMergeError, merge_guests, normalize_guest_name
+
     try:
-        data = json.loads(request.body)
-        guest_names = data.get('guest_names', [])
-        
-        if not guest_names or not isinstance(guest_names, list) or len(guest_names) < 2:
-            return JsonResponse({
-                'success': False,
-                'error': 'Необходимо указать минимум 2 имени гостя для объединения'
-            }, status=400)
-        
-        # Находим Guest записи по именам
-        guest_objects = []
-        not_found_names = []
-        
-        for guest_name in guest_names:
-            if not guest_name or not isinstance(guest_name, str):
-                continue
-            
-            normalized = normalize_guest_name(guest_name.strip())
-            if not normalized:
-                continue
-            
-            try:
-                # Ищем по normalized_name
-                guest = Guest.objects.get(normalized_name=normalized)
-                guest_objects.append(guest)
-            except Guest.DoesNotExist:
-                # Если не найден, пытаемся найти по display_name
-                try:
-                    guest = Guest.objects.get(display_name=guest_name.strip())
-                    guest_objects.append(guest)
-                except Guest.DoesNotExist:
-                    not_found_names.append(guest_name)
-        
-        if len(guest_objects) < 2:
-            return JsonResponse({
-                'success': False,
-                'error': f'Не найдено достаточно гостей для объединения. Найдено: {len(guest_objects)}, не найдено: {len(not_found_names)}',
-                'not_found': not_found_names
-            }, status=400)
-        
-        # Определяем основного гостя (с наибольшим количеством бронирований)
-        guest_with_counts = []
-        for guest in guest_objects:
-            booking_count = Booking.objects.filter(guest=guest).count()
-            guest_with_counts.append((guest, booking_count))
-        
-        # Сортируем по количеству бронирований (убывание)
-        guest_with_counts.sort(key=lambda x: x[1], reverse=True)
-        primary_guest = guest_with_counts[0][0]
-        duplicate_guests = [g for g, _ in guest_with_counts[1:]]
-        
-        # Получаем выбранное имя (если указано)
-        primary_display_name = data.get('primary_display_name')
-        if not primary_display_name or not primary_display_name.strip():
-            # Если не указано, используем имя основного гостя
-            primary_display_name = primary_guest.display_name
-        
-        # Выполняем объединение
-        try:
-            with transaction.atomic():
-                bookings_updated = merge_guests(primary_guest, duplicate_guests, primary_display_name)
-                
-                # Логируем действие
-                logger.info(
-                    f"User {request.user.username} merged {len(duplicate_guests)} guests into {primary_guest.display_name}. "
-                    f"Bookings updated: {bookings_updated}"
-                )
-                
-                return JsonResponse({
-                    'success': True,
-                    'message': f'Успешно объединено {len(duplicate_guests)} гостей с "{primary_guest.display_name}". Перенесено {bookings_updated} бронирований.',
-                    'primary_guest': {
-                        'id': primary_guest.id,
-                        'display_name': primary_guest.display_name,
-                    },
-                    'merged_count': len(duplicate_guests),
-                    'bookings_updated': bookings_updated,
-                    'not_found': not_found_names if not_found_names else None
-                })
-        except Exception as e:
-            logger.error(f"Error merging guests: {e}", exc_info=True)
-            return JsonResponse({
-                'success': False,
-                'error': f'Ошибка при объединении гостей: {str(e)}'
-            }, status=500)
-            
+        data = json.loads(request.body or b'{}')
     except json.JSONDecodeError:
-        return JsonResponse({
-            'success': False,
-            'error': 'Неверный формат JSON'
-        }, status=400)
-    except Exception as e:
-        logger.error(f"Unexpected error in merge_guests_in_db_view: {e}", exc_info=True)
-        return JsonResponse({
-            'success': False,
-            'error': f'Неожиданная ошибка: {str(e)}'
-        }, status=500)
-    
-    return response
+        return JsonResponse({'success': False, 'error': 'Неверный формат запроса'}, status=400)
+    names = [n for n in (data.get('guest_names') or []) if isinstance(n, str) and n.strip()]
+    if len(names) < 2:
+        return JsonResponse({'success': False, 'error': 'Выберите минимум двух гостей для объединения'}, status=400)
+
+    with transaction.atomic():
+        guests = {}
+        not_found = []
+        for raw in names:
+            name = ' '.join(raw.split())
+            normalized = normalize_guest_name(name)
+            guest = (Guest.objects.filter(normalized_name=normalized).first()
+                     or Guest.objects.filter(display_name=name).first())
+            if guest is None and Booking.objects.filter(guest__isnull=True, guest_name=raw).exists():
+                guest = Guest.objects.create(normalized_name=normalized, display_name=name)
+                Booking.objects.filter(guest__isnull=True, guest_name=raw).update(guest=guest)
+            if guest is None:
+                not_found.append(raw)
+            else:
+                # Старые брони без карточки под этим написанием — к найденной карточке.
+                Booking.objects.filter(guest__isnull=True, guest_name=raw).update(guest=guest)
+                guests[guest.pk] = guest
+        if not guests:
+            return JsonResponse({'success': False, 'error': 'Гости не найдены', 'not_found': not_found}, status=400)
+
+        counts = {g.pk: Booking.objects.filter(guest=g).count() for g in guests.values()}
+        primary = max(guests.values(), key=lambda g: counts[g.pk])
+        duplicates = [g for g in guests.values() if g.pk != primary.pk]
+        display = (data.get('primary_display_name') or '').strip() or primary.display_name
+        try:
+            moved = merge_guests(primary, duplicates, display, user=request.user)
+        except GuestMergeError as error:
+            transaction.set_rollback(True)
+            return JsonResponse({'success': False, 'error': str(error)}, status=400)
+        primary.refresh_from_db()
+
+    logger.info('Guests merged into %s (moved %s bookings) by %s', primary.pk, moved, request.user.username)
+    return JsonResponse({
+        'success': True,
+        'message': f'Гости объединены в «{primary.display_name}». Перенесено бронирований: {moved}.',
+        'primary_guest': {'id': primary.pk, 'display_name': primary.display_name},
+        'merged_count': len(duplicates),
+        'bookings_updated': moved,
+        'not_found': not_found or None,
+    })
 
 
 def specialist_register_view(request):
@@ -2546,9 +2391,14 @@ def deleted_booking_detail_view(request, pk):
             deleted_booking.series_data
         )
     
+    data = deleted_booking.booking_data or {}
+    series = deleted_booking.series_data or {}
     return render(request, 'booking/deleted_booking_detail.html', {
         'deleted_booking': deleted_booking,
         'conflicts': conflicts,
+        'status_display': dict(Booking.STATUS_CHOICES).get(data.get('status'), data.get('status') or '—'),
+        'frequency_display': dict(BookingSeries.FREQUENCY_CHOICES).get(series.get('frequency'),
+                                                                       series.get('frequency') or ''),
     })
 
 

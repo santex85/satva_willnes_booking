@@ -12,7 +12,7 @@ select = ["E9", "F", "E722"]
 "config/settings/*.py" = ["F403", "F405", "E402"]
 "config/settings_production.py" = ["F403"]
 # --- legacy-долг (аудит 2026-12-18) ---
-"booking/views.py" = ["F401", "F541", "F811", "F841", "F821"]  # F821: LIVE-2, исправить в PR с фиксами
+"booking/views.py" = ["F401", "F541", "F811", "F841"]
 "booking/signals.py" = ["E402", "F401"]
 "booking/guest_utils.py" = ["F401", "F841"]
 "booking/models.py" = ["E722"]

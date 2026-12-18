@@ -38,7 +38,7 @@ PREV_SHA="${DEPLOYED:-$CUR_SHA}"
 git cat-file -e "$PREV_SHA^{commit}" 2>/dev/null || die "Не найден коммит работающей версии $PREV_SHA"
 
 require_db_up
-BACKUP_FILE=$("$PROJECT_DIR/scripts/backup.sh" "pre_deploy_${NEW_SHA}" | tail -1)
+BACKUP_FILE=$("$SCRIPT_DIR/backup.sh" "pre_deploy_${NEW_SHA}" | tail -1)
 ok "Бэкап: $BACKUP_FILE"
 
 # Образ, на котором реально работает web, — точка отката.

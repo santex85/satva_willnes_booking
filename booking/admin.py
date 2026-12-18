@@ -25,7 +25,11 @@ from .models import (
     BookingLog,
     Guest,
     UserApiKey,
+    SpecialistScheduleException,
+    ScheduleChangeLog,
 )
+from django import forms as django_forms
+from booking.availability import unavailability_reason
 
 
 class ServiceVariantInline(admin.TabularInline):
@@ -38,7 +42,7 @@ class SpecialistScheduleInline(admin.TabularInline):
     model = SpecialistSchedule
     extra = 0
     max_num = 7
-    fields = ('day_of_week', 'start_time', 'end_time')
+    fields = ('day_of_week', 'start_time', 'end_time', 'break_start', 'break_end')
     verbose_name = 'День расписания'
     verbose_name_plural = 'Расписание работы'
 
@@ -50,18 +54,70 @@ class ServiceAdmin(admin.ModelAdmin):
     filter_horizontal = ('required_cabinet_types',)
 
 
+class SpecialistScheduleExceptionInline(admin.TabularInline):
+    model = SpecialistScheduleException
+    extra = 0
+    fields = ('kind', 'start_date', 'end_date', 'start_time', 'end_time', 'comment', 'created_by')
+    readonly_fields = ('created_by',)
+    verbose_name = 'Исключение'
+    verbose_name_plural = 'Выходные, отпуска и особые часы'
+
+
 @admin.register(SpecialistProfile)
 class SpecialistProfileAdmin(admin.ModelAdmin):
     list_display = ('full_name', 'user')
     filter_horizontal = ('services_can_perform',)
-    inlines = [SpecialistScheduleInline]
+    inlines = [SpecialistScheduleInline, SpecialistScheduleExceptionInline]
+
+
+class BookingAdminForm(django_forms.ModelForm):
+    class Meta:
+        model = Booking
+        fields = '__all__'
+
+    def _post_clean(self):
+        super()._post_clean()
+        # Проверка рабочего времени — после переноса значений формы в instance.
+        if not self.errors:
+            try:
+                self.clean_availability()
+            except django_forms.ValidationError as error:
+                self.add_error(None, error)
+
+    def clean_availability(self):
+        booking = self.instance
+        if booking.specialist_id and booking.service_variant_id and booking.start_time \
+                and booking.needs_availability_check():
+            reason = unavailability_reason(
+                booking.specialist, booking.start_time, booking.service_variant.duration_minutes,
+            )
+            if reason:
+                raise django_forms.ValidationError(reason)
 
 
 @admin.register(Booking)
 class BookingAdmin(admin.ModelAdmin):
+    form = BookingAdminForm
     list_display = ('start_time', 'guest_name', 'service_variant', 'specialist', 'cabinet', 'status')
     list_filter = ('status', 'specialist', 'start_time')
     readonly_fields = ('end_time',)
+
+
+@admin.register(SpecialistScheduleException)
+class SpecialistScheduleExceptionAdmin(admin.ModelAdmin):
+    list_display = ('specialist', 'kind', 'start_date', 'end_date', 'start_time', 'end_time', 'comment')
+    list_filter = ('kind', 'specialist')
+    date_hierarchy = 'start_date'
+
+
+@admin.register(ScheduleChangeLog)
+class ScheduleChangeLogAdmin(admin.ModelAdmin):
+    list_display = ('created_at', 'specialist', 'user', 'message')
+    list_filter = ('specialist',)
+    readonly_fields = ('specialist', 'user', 'message', 'created_at')
+
+    def has_add_permission(self, request):
+        return False
 
 
 class SpecialistScheduleAdmin(admin.ModelAdmin):

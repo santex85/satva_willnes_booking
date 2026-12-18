@@ -771,16 +771,10 @@
             },
             body: formData
         })
-            .then(response => {
-                if (!response.ok) {
-                    return response.json().then(data => {
-                        throw data;
-                    }).catch(() => {
-                        throw new Error('Ошибка при сохранении бронирования');
-                    });
-                }
-                return response.json();
-            })
+            .then(response => response.json().catch(() => {
+                // Сервер ответил не JSON (например, 500 HTML-страницей).
+                throw new Error('Ошибка при сохранении бронирования');
+            }))
             .then(data => {
                 if (data.success) {
                     // Обновляем логи если форма еще открыта
@@ -833,6 +827,11 @@
 
     function openSlotModal(date, dateStr, activeTab) {
         activeTab = activeTab || 'booking';
+        const staleError = document.getElementById('quickBookingError');
+        if (staleError) {
+            staleError.classList.add('d-none');
+            staleError.textContent = '';
+        }
         const localDate = new Date(date);
         const isMonthView = calendar && calendar.view && calendar.view.type === 'dayGridMonth';
 
@@ -1645,16 +1644,24 @@
 
         document.getElementById('resultTitle').textContent = title;
         document.getElementById('resultHeader').className = isSuccess ? 'modal-header bg-success text-white' : 'modal-header bg-danger text-white';
-        document.getElementById('resultBody').innerHTML = `<p>${message}</p>`;
+        const resultBody = document.getElementById('resultBody');
+        resultBody.textContent = '';
+        const paragraph = document.createElement('p');
+        paragraph.style.whiteSpace = 'pre-line';
+        paragraph.textContent = message || '';
+        resultBody.appendChild(paragraph);
 
         cleanupModalBackdrops();
         resultModalInstance.show();
 
-        resultModalHideTimeout = setTimeout(() => {
-            if (resultModalInstance) {
-                resultModalInstance.hide();
-            }
-        }, 2000);
+        // Успех закрываем автоматически; ошибку пользователь должен успеть прочитать.
+        if (isSuccess) {
+            resultModalHideTimeout = setTimeout(() => {
+                if (resultModalInstance) {
+                    resultModalInstance.hide();
+                }
+            }, 2000);
+        }
     }
 
     // Функция загрузки доступных кабинетов
@@ -1764,6 +1771,21 @@
         .then(data => {
             submitButton.disabled = false;
             submitButton.innerHTML = '<i class="bi bi-check-circle"></i> Создать';
+
+            const quickError = document.getElementById('quickBookingError');
+            if (!data.success) {
+                // Ошибка: форма остаётся открытой с введёнными данными, причина — внутри формы.
+                if (quickError) {
+                    quickError.textContent = data.error || 'Не удалось создать бронирование';
+                    quickError.classList.remove('d-none');
+                    quickError.scrollIntoView({block: 'nearest'});
+                }
+                return;
+            }
+            if (quickError) {
+                quickError.classList.add('d-none');
+                quickError.textContent = '';
+            }
 
             // Закрываем модальное окно формы
             hideQuickBookingModal();

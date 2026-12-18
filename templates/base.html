@@ -236,7 +236,12 @@
                                 {% if group.name == 'Specialist' %}
                                 <li class="nav-item">
                                     <a class="nav-link" href="{% url 'my_schedule' %}">
-                                        <i class="bi bi-clock-history"></i> График
+                                        <i class="bi bi-clock-history"></i> Мои записи
+                                    </a>
+                                </li>
+                                <li class="nav-item">
+                                    <a class="nav-link" href="{% url 'my_working_hours' %}">
+                                        <i class="bi bi-calendar2-week"></i> Рабочее время
                                     </a>
                                 </li>
                                 {% endif %}

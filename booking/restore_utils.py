@@ -8,6 +8,7 @@ import logging
 
 from .models import DeletedBooking, Booking, BookingSeries, ServiceVariant, SpecialistProfile, Cabinet
 from .utils import check_booking_conflicts
+from .availability import SpecialistUnavailableError, unavailability_reason
 
 logger = logging.getLogger(__name__)
 
@@ -55,6 +56,12 @@ def check_restore_conflicts(booking_data, series_data=None):
         else:
             start_time = start_time_str
         
+        # Нерабочее время специалиста — жёсткий запрет и для восстановления.
+        if booking_data.get('status') != 'canceled':
+            reason = unavailability_reason(specialist, start_time, service_variant.duration_minutes)
+            if reason:
+                return {'error': reason}
+
         # Проверяем конфликты
         conflicts = check_booking_conflicts(
             start_time=start_time,
@@ -259,6 +266,8 @@ def restore_booking(deleted_booking_id, restored_by=None):
         
     except DeletedBooking.DoesNotExist:
         return False, None, 'Запись об удаленном бронировании не найдена'
+    except SpecialistUnavailableError as e:
+        return False, None, e.message
     except Exception as e:
         logger.error(f"Error restoring booking {deleted_booking_id}: {e}", exc_info=True)
         return False, None, f'Ошибка при восстановлении: {str(e)}'

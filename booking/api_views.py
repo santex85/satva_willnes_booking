@@ -81,6 +81,7 @@ from .permissions import (
     is_specialist_user,
 )
 from .utils import find_available_slots, check_booking_conflicts
+from .availability import unavailability_reason
 from .restore_utils import restore_booking, restore_series
 from .log_utils import log_booking_action, get_booking_changes
 from .guest_utils import find_similar_guests, normalize_guest_name, find_duplicate_groups, merge_guests
@@ -421,10 +422,14 @@ class BookingViewSet(viewsets.ModelViewSet):
             cabinet=data['cabinet'],
             exclude_booking_id=data.get('exclude_booking_id'),
         )
+        unavailable = unavailability_reason(data['specialist'], start, data['service_variant'].duration_minutes)
         return Response({
             'has_conflicts': bool(conflicts),
             'conflicts': conflicts or {},
             'message': format_conflict_message(conflicts) if conflicts else '',
+            # Жёсткий запрет: специалист не работает в это время — создать бронь нельзя.
+            'blocked': bool(unavailable),
+            'blocked_reason': unavailable or '',
         })
 
     @action(detail=True, methods=['get'], url_path='logs')

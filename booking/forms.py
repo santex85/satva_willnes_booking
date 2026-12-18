@@ -325,9 +325,13 @@ class SpecialistRegistrationForm(forms.Form):
     """Форма регистрации специалиста"""
     username = forms.CharField(
         max_length=150,
-        label='Имя пользователя',
-        widget=forms.TextInput(attrs={'class': 'form-control', 'autofocus': True}),
-        help_text='Требуется. Не более 150 символов. Только буквы, цифры и @/./+/-/_'
+        label='Логин',
+        widget=forms.TextInput(attrs={
+            'class': 'form-control', 'autofocus': True, 'autocomplete': 'username',
+            'autocapitalize': 'none', 'spellcheck': 'false',
+            'pattern': r'[^\s]+', 'title': 'Логин без пробелов: буквы, цифры и @ . + - _',
+        }),
+        help_text='Не более 150 символов: буквы, цифры и @ . + - _ — без пробелов. Например: anna.ivanova'
     )
     email = forms.EmailField(
         label='Email',
@@ -356,18 +360,51 @@ class SpecialistRegistrationForm(forms.Form):
     )
     
     def clean_username(self):
-        username = self.cleaned_data.get('username')
         from django.contrib.auth.models import User
-        if User.objects.filter(username=username).exists():
-            raise forms.ValidationError('Пользователь с таким именем уже существует.')
+        from django.contrib.auth.validators import UnicodeUsernameValidator
+
+        username = (self.cleaned_data.get('username') or '').strip()
+        if any(ch.isspace() for ch in username):
+            raise forms.ValidationError(
+                'Логин не может содержать пробелы. Используйте буквы, цифры и символы @ . + - _ '
+                '(например: anna.ivanova).'
+            )
+        try:
+            UnicodeUsernameValidator()(username)
+        except forms.ValidationError:
+            raise forms.ValidationError(
+                'Логин может содержать только буквы, цифры и символы @ . + - _ (без пробелов).'
+            )
+        if User.objects.filter(username__iexact=username).exists():
+            raise forms.ValidationError('Пользователь с таким логином уже существует.')
         return username
-    
+
+    def clean_full_name(self):
+        full_name = ' '.join((self.cleaned_data.get('full_name') or '').split())
+        if not full_name:
+            raise forms.ValidationError('Укажите имя.')
+        return full_name
+
     def clean_password2(self):
         password1 = self.cleaned_data.get('password1')
         password2 = self.cleaned_data.get('password2')
         if password1 and password2 and password1 != password2:
             raise forms.ValidationError('Пароли не совпадают.')
         return password2
+
+    def clean(self):
+        cleaned_data = super().clean()
+        password = cleaned_data.get('password1')
+        username = cleaned_data.get('username')
+        if password and username and not self.errors.get('password2'):
+            from django.contrib.auth.models import User
+            from django.contrib.auth.password_validation import validate_password
+
+            try:
+                validate_password(password, user=User(username=username, email=cleaned_data.get('email') or ''))
+            except forms.ValidationError as error:
+                self.add_error('password1', error)
+        return cleaned_data
 
 
 class BookingEditForm(forms.ModelForm):
@@ -539,6 +576,24 @@ class BookingEditForm(forms.ModelForm):
                 'cabinet': 'Выбранный кабинет не подходит для данной услуги'
             })
         
+        # Нерабочее время специалиста — жёсткий запрет. Проверяем, только если меняется
+        # время/специалист/услуга или отменённая бронь возвращается в работу:
+        # правка статуса или комментария у старой брони не блокируется.
+        from .availability import unavailability_reason
+        instance = self.instance
+        new_status = cleaned_data.get('status') or getattr(instance, 'status', None)
+        slot_changed = (
+            instance.pk is None
+            or instance.start_time != start_time
+            or instance.specialist_id != specialist.id
+            or instance.service_variant_id != service_variant.id
+            or instance.status == 'canceled'
+        )
+        if slot_changed and new_status != 'canceled':
+            reason = unavailability_reason(specialist, start_time, service_variant.duration_minutes)
+            if reason:
+                raise forms.ValidationError(reason, code='specialist_unavailable')
+
         # Проверка конфликтов (исключая текущее бронирование) - только для предупреждения
         from .utils import check_booking_conflicts
         booking_id = self.instance.pk if self.instance else None
@@ -727,3 +782,134 @@ class CalendarNoteForm(forms.ModelForm):
             raise forms.ValidationError('Окончание должно быть позже начала.')
         return cleaned_data
 
+
+
+# ---------------------------------------------------------------------------
+# График специалиста: недельные часы и исключения (выходные, отпуск, особые часы)
+# ---------------------------------------------------------------------------
+
+WEEK_DAY_NAMES = ['Понедельник', 'Вторник', 'Среда', 'Четверг', 'Пятница', 'Суббота', 'Воскресенье']
+_TIME_WIDGET = forms.TimeInput(format='%H:%M', attrs={'type': 'time', 'class': 'form-control form-control-sm',
+                                                      'step': 900})
+
+
+class WeeklyScheduleForm(forms.Form):
+    """Семь дней недели: работает ли, часы работы и необязательный перерыв."""
+
+    def __init__(self, *args, specialist=None, **kwargs):
+        super().__init__(*args, **kwargs)
+        existing = {row.day_of_week: row for row in specialist.schedules.all()} if specialist else {}
+        self.day_rows = []
+        for day, name in enumerate(WEEK_DAY_NAMES):
+            row = existing.get(day)
+            self.fields[f'd{day}_works'] = forms.BooleanField(
+                required=False, initial=row is not None,
+                widget=forms.CheckboxInput(attrs={'class': 'form-check-input', 'data-role': 'works-toggle'}),
+            )
+            for key, default in (('start', '09:00'), ('end', '20:00'), ('break_start', None), ('break_end', None)):
+                attr = {'start': 'start_time', 'end': 'end_time'}.get(key, key)
+                self.fields[f'd{day}_{key}'] = forms.TimeField(
+                    required=False, widget=_TIME_WIDGET,
+                    initial=getattr(row, attr) if row else default,
+                )
+            self.day_rows.append({
+                'day': day, 'name': name,
+                'works': self[f'd{day}_works'], 'start': self[f'd{day}_start'], 'end': self[f'd{day}_end'],
+                'break_start': self[f'd{day}_break_start'], 'break_end': self[f'd{day}_break_end'],
+            })
+
+    def clean(self):
+        cleaned = super().clean()
+        days = {}
+        for day, name in enumerate(WEEK_DAY_NAMES):
+            if not cleaned.get(f'd{day}_works'):
+                days[day] = None
+                continue
+            start, end = cleaned.get(f'd{day}_start'), cleaned.get(f'd{day}_end')
+            break_start, break_end = cleaned.get(f'd{day}_break_start'), cleaned.get(f'd{day}_break_end')
+            if not start or not end:
+                self.add_error(f'd{day}_start', f'{name}: укажите время начала и окончания.')
+                continue
+            if end <= start:
+                self.add_error(f'd{day}_end', f'{name}: окончание должно быть позже начала '
+                                              '(работа после полуночи не поддерживается).')
+                continue
+            if bool(break_start) != bool(break_end):
+                self.add_error(f'd{day}_break_start', f'{name}: укажите и начало, и конец перерыва.')
+                continue
+            if break_start and not (start < break_start < break_end < end):
+                self.add_error(f'd{day}_break_start', f'{name}: перерыв должен быть внутри рабочего времени.')
+                continue
+            days[day] = {'start_time': start, 'end_time': end, 'break_start': break_start, 'break_end': break_end}
+        cleaned['days'] = days
+        return cleaned
+
+
+class ScheduleExceptionForm(forms.Form):
+    """Выходной/отпуск, нерабочие часы в конкретные даты или особые часы работы."""
+    TYPE_DAY_OFF = 'day_off'
+    TYPE_HOURS_OFF = 'hours_off'
+    TYPE_SPECIAL_HOURS = 'special_hours'
+    TYPE_CHOICES = [
+        (TYPE_DAY_OFF, 'Выходной / отпуск (весь день)'),
+        (TYPE_HOURS_OFF, 'Не работаю часть дня'),
+        (TYPE_SPECIAL_HOURS, 'Особые часы работы'),
+    ]
+    MAX_DAYS = 366
+
+    exception_type = forms.ChoiceField(
+        choices=TYPE_CHOICES, label='Что отметить', initial=TYPE_DAY_OFF,
+        widget=forms.Select(attrs={'class': 'form-select', 'data-role': 'exception-type'}),
+    )
+    start_date = forms.DateField(label='С даты', widget=forms.DateInput(
+        format='%Y-%m-%d', attrs={'type': 'date', 'class': 'form-control'}))
+    end_date = forms.DateField(label='По дату (включительно)', required=False, widget=forms.DateInput(
+        format='%Y-%m-%d', attrs={'type': 'date', 'class': 'form-control'}),
+        help_text='Пусто — только один день.')
+    start_time = forms.TimeField(label='С', required=False, widget=forms.TimeInput(
+        format='%H:%M', attrs={'type': 'time', 'class': 'form-control', 'step': 900}))
+    end_time = forms.TimeField(label='До', required=False, widget=forms.TimeInput(
+        format='%H:%M', attrs={'type': 'time', 'class': 'form-control', 'step': 900}))
+    comment = forms.CharField(label='Комментарий', required=False, max_length=200, widget=forms.TextInput(
+        attrs={'class': 'form-control', 'placeholder': 'Например: отпуск, врач, обучение'}))
+
+    def clean(self):
+        cleaned = super().clean()
+        start_date = cleaned.get('start_date')
+        if not start_date:
+            return cleaned
+        end_date = cleaned.get('end_date') or start_date
+        cleaned['end_date'] = end_date
+        today = timezone.localdate()
+        if start_date < today:
+            self.add_error('start_date', 'Нельзя менять график задним числом.')
+        if end_date < start_date:
+            self.add_error('end_date', 'Дата окончания раньше даты начала.')
+        elif (end_date - start_date).days >= self.MAX_DAYS:
+            self.add_error('end_date', 'Период не может быть длиннее года.')
+
+        kind = cleaned.get('exception_type')
+        start_time, end_time = cleaned.get('start_time'), cleaned.get('end_time')
+        if kind == self.TYPE_DAY_OFF:
+            cleaned['start_time'] = cleaned['end_time'] = None
+        else:
+            if not start_time or not end_time:
+                self.add_error('start_time', 'Укажите время «с» и «до».')
+            elif end_time <= start_time:
+                self.add_error('end_time', 'Время «до» должно быть позже «с».')
+        return cleaned
+
+    def model_fields(self):
+        from .models import SpecialistScheduleException
+
+        data = self.cleaned_data
+        kind = (SpecialistScheduleException.KIND_HOURS
+                if data['exception_type'] == self.TYPE_SPECIAL_HOURS else SpecialistScheduleException.KIND_OFF)
+        return {
+            'kind': kind,
+            'start_date': data['start_date'],
+            'end_date': data['end_date'],
+            'start_time': data.get('start_time'),
+            'end_time': data.get('end_time'),
+            'comment': (data.get('comment') or '').strip(),
+        }

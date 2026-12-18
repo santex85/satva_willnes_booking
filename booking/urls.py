@@ -6,6 +6,7 @@ import logging
 
 from . import views
 from . import api_key_views
+from . import schedule_views
 
 logger = logging.getLogger(__name__)
 
@@ -43,6 +44,11 @@ urlpatterns = [
     path('reports/download-guest/', views.download_guest_report_view, name='download_guest_report'),
     path('reports/merge-guests-db/', views.merge_guests_in_db_view, name='merge_guests_in_db'),
     path('my-schedule/', views.my_schedule_view, name='my_schedule'),
+    path('my-schedule/hours/', schedule_views.working_hours_view, name='my_working_hours'),
+    path('specialists/<int:specialist_id>/hours/', schedule_views.working_hours_view,
+         name='specialist_working_hours'),
+    path('schedule-exceptions/<int:pk>/delete/', schedule_views.delete_schedule_exception_view,
+         name='delete_schedule_exception'),
 
     # Deleted bookings
     path('deleted-bookings/', views.deleted_bookings_view, name='deleted_bookings'),

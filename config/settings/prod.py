@@ -161,8 +161,14 @@ if SENTRY_DSN:
         event_level=logging.ERROR  # Send errors as events
     )
 
+    from sentry_sdk.scrubber import DEFAULT_DENYLIST, EventScrubber
+
     sentry_sdk.init(
         dsn=SENTRY_DSN,
+        # Пароли из форм сотрудников (password1/password2, временный пароль) не уходят в Sentry.
+        event_scrubber=EventScrubber(denylist=DEFAULT_DENYLIST + [
+            'password1', 'password2', 'new_password1', 'new_password2', 'generated_password', 'generated',
+        ]),
         integrations=[
             DjangoIntegration(),
             sentry_logging,

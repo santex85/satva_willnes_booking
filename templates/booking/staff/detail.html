@@ -1,0 +1,158 @@
+{% extends 'base.html' %}
+{% block title %}{{ row.name }} — сотрудник{% endblock %}
+
+{% block extra_css %}
+<style>
+    .staff-services { columns: 2 14rem; }
+    .staff-services .form-check { break-inside: avoid; }
+</style>
+{% endblock %}
+
+{% block content %}
+<div class="d-flex flex-wrap justify-content-between align-items-center gap-2 mb-2">
+    <h1 class="h3 mb-0"><i class="bi bi-person"></i> {{ row.name }} <span class="text-body-secondary fs-6">@{{ staff.username }}</span></h1>
+    <a class="btn btn-outline-secondary btn-sm" href="{% url 'staff_list' %}"><i class="bi bi-arrow-left"></i> Все сотрудники</a>
+</div>
+<div class="d-flex flex-wrap gap-1 mb-3">
+    {% if row.status == 'pending' %}<span class="badge text-bg-warning">Заявка</span>{% endif %}
+    {% if row.status == 'inactive' %}<span class="badge text-bg-secondary">Отключён</span>{% endif %}
+    {% if row.is_owner %}<span class="badge text-bg-dark">Владелец</span>{% endif %}
+    {% if row.is_admin %}<span class="badge text-bg-primary">Администратор</span>{% endif %}
+    {% if row.is_specialist %}<span class="badge text-bg-info">Специалист</span>{% endif %}
+    {% for problem in row.problems %}<span class="badge bg-danger-subtle text-danger-emphasis border border-danger-subtle"><i class="bi bi-exclamation-circle"></i> {{ problem }}</span>{% endfor %}
+</div>
+
+{% if row.status == 'pending' %}
+<div class="alert alert-warning d-flex flex-wrap align-items-center gap-2">
+    <div class="flex-grow-1"><strong>Заявка на регистрацию.</strong> Пока она не одобрена, сотрудник не видит данных салона.</div>
+    <form method="post" class="d-flex gap-1">
+        {% csrf_token %}
+        <button class="btn btn-success btn-sm" name="action" value="approve"><i class="bi bi-check-lg"></i> Одобрить</button>
+        <button class="btn btn-outline-danger btn-sm" name="action" value="reject"
+                onclick="return confirm('Отклонить заявку? Пользователь будет удалён.')"><i class="bi bi-x-lg"></i> Отклонить</button>
+    </form>
+</div>
+{% endif %}
+
+{% if conflict_bookings %}
+<div class="alert alert-danger">
+    <div class="fw-semibold mb-1">Будущие записи сотрудника ({{ conflict_bookings|length }}{% if conflict_bookings|length >= 50 %}+{% endif %}):</div>
+    <ul class="mb-0 small">
+        {% for b in conflict_bookings %}
+        <li><a href="{% url 'booking_detail' b.pk %}">{{ b.start_time|date:"d.m.Y H:i" }}</a> — {{ b.service_variant.service.name }}, {{ b.guest_name }}{% if b.cabinet %} ({{ b.cabinet.name }}){% endif %}</li>
+        {% endfor %}
+    </ul>
+</div>
+{% endif %}
+
+<ul class="nav nav-tabs mb-3" role="tablist">
+    <li class="nav-item"><a class="nav-link {% if tab == 'profile' %}active{% endif %}" href="?tab=profile">Профиль</a></li>
+    {% if profile and profile.status != 'inactive' %}
+    <li class="nav-item"><a class="nav-link {% if tab == 'services' %}active{% endif %}" href="?tab=services">Услуги</a></li>
+    <li class="nav-item"><a class="nav-link" href="{% url 'specialist_working_hours' profile.pk %}">График <i class="bi bi-box-arrow-up-right small"></i></a></li>
+    {% endif %}
+    <li class="nav-item"><a class="nav-link {% if tab == 'access' %}active{% endif %}" href="?tab=access">Доступ</a></li>
+</ul>
+
+{% if tab == 'services' and profile %}
+<form method="post">
+    {% csrf_token %}
+    <input type="hidden" name="action" value="services">
+    <p class="text-body-secondary small">Отмеченные услуги можно записывать к этому специалисту.</p>
+    <div class="staff-services mb-3">
+        {% for checkbox in services_form.services %}
+        <div class="form-check">
+            {{ checkbox.tag }}
+            <label class="form-check-label" for="{{ checkbox.id_for_label }}">{{ checkbox.choice_label }}</label>
+        </div>
+        {% empty %}
+        <div class="text-body-secondary small">Услуг пока нет.</div>
+        {% endfor %}
+    </div>
+    <button class="btn btn-primary"><i class="bi bi-check-lg"></i> Сохранить услуги</button>
+</form>
+
+{% elif tab == 'access' %}
+<div class="row g-3">
+    {% if row.status != 'pending' %}
+    <div class="col-12 col-lg-6">
+        <div class="card h-100"><div class="card-body">
+            <h2 class="h6">Роль</h2>
+            <form method="post">
+                {% csrf_token %}
+                <input type="hidden" name="action" value="role">
+                {% for radio in role_form.role %}
+                <div class="form-check">
+                    {{ radio.tag }}
+                    <label class="form-check-label" for="{{ radio.id_for_label }}">{{ radio.choice_label }}</label>
+                </div>
+                {% endfor %}
+                {% for error in role_form.role.errors %}<div class="invalid-feedback d-block">{{ error }}</div>{% endfor %}
+                <div class="form-text mb-2">Если снять роль «Специалист», профиль отключается, а его записи и история сохраняются.</div>
+                <button class="btn btn-outline-primary btn-sm">Сохранить роль</button>
+            </form>
+        </div></div>
+    </div>
+    {% endif %}
+    <div class="col-12 col-lg-6">
+        <div class="card h-100"><div class="card-body">
+            <h2 class="h6">Новый пароль</h2>
+            <form method="post" novalidate>
+                {% csrf_token %}
+                <input type="hidden" name="action" value="password">
+                {% for field in password_form %}
+                <div class="mb-2">
+                    <label class="form-label small" for="{{ field.id_for_label }}">{{ field.label }}</label>
+                    {{ field }}
+                    {% for error in field.errors %}<div class="invalid-feedback d-block">{{ error }}</div>{% endfor %}
+                </div>
+                {% endfor %}
+                <button class="btn btn-outline-primary btn-sm">Установить пароль</button>
+            </form>
+        </div></div>
+    </div>
+    <div class="col-12">
+        <div class="card border-{% if staff.is_active %}danger{% else %}success{% endif %}-subtle"><div class="card-body d-flex flex-wrap align-items-center gap-2">
+            {% if staff.is_active %}
+                <div class="flex-grow-1">
+                    <h2 class="h6 mb-1">Отключить сотрудника</h2>
+                    <div class="small text-body-secondary">Вход и API-ключи перестанут работать, из записи сотрудник пропадёт. Записи и история сохраняются.
+                        {% if future_count %}<br><strong class="text-danger">Будущих записей: {{ future_count }}</strong> — сначала перенесите их.{% endif %}</div>
+                </div>
+                <form method="post">
+                    {% csrf_token %}
+                    <button class="btn btn-outline-danger btn-sm" name="action" value="deactivate"
+                            onclick="return confirm('Отключить сотрудника?')"><i class="bi bi-person-x"></i> Отключить</button>
+                </form>
+            {% else %}
+                <div class="flex-grow-1"><h2 class="h6 mb-1">Сотрудник отключён</h2>
+                    <div class="small text-body-secondary">Можно вернуть доступ: роль и услуги сохранились.</div></div>
+                <form method="post">
+                    {% csrf_token %}
+                    <button class="btn btn-success btn-sm" name="action" value="activate"><i class="bi bi-person-check"></i> Включить</button>
+                </form>
+            {% endif %}
+        </div></div>
+    </div>
+</div>
+
+{% else %}
+<form method="post" class="card" novalidate><div class="card-body">
+    {% csrf_token %}
+    <input type="hidden" name="action" value="profile">
+    {% for field in profile_form %}
+    <div class="mb-3" style="max-width: 28rem">
+        <label class="form-label" for="{{ field.id_for_label }}">{{ field.label }}</label>
+        {{ field }}
+        {% for error in field.errors %}<div class="invalid-feedback d-block">{{ error }}</div>{% endfor %}
+    </div>
+    {% endfor %}
+    <dl class="row small text-body-secondary mb-3">
+        <dt class="col-sm-3">Логин</dt><dd class="col-sm-9">{{ staff.username }}</dd>
+        <dt class="col-sm-3">Последний вход</dt><dd class="col-sm-9">{{ staff.last_login|date:"d.m.Y H:i"|default:"—" }}</dd>
+        <dt class="col-sm-3">Создан</dt><dd class="col-sm-9">{{ staff.date_joined|date:"d.m.Y" }}</dd>
+    </dl>
+    <button class="btn btn-primary"><i class="bi bi-check-lg"></i> Сохранить</button>
+</div></form>
+{% endif %}
+{% endblock %}

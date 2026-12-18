@@ -22,7 +22,9 @@ def test_registration_creates_user_profile_and_group(client):
     response = register(client)
     assert response.status_code == 302
     user = User.objects.get(username='newbie')
-    assert SpecialistProfile.objects.filter(user=user, full_name='Новый Сотрудник').exists()
+    # Самостоятельная регистрация — заявка: до одобрения администратором доступа к данным нет.
+    assert SpecialistProfile.objects.filter(user=user, full_name='Новый Сотрудник',
+                                            status=SpecialistProfile.STATUS_PENDING).exists()
     assert user.groups.filter(name='Specialist').exists()
 
 
@@ -83,10 +85,19 @@ def test_registration_normalizes_full_name(client):
 
 
 @pytest.mark.django_db
-def test_registered_specialist_sees_own_schedule(client, booking):
+def test_registered_specialist_sees_own_schedule_after_approval(client, booking):
+    from booking import staff_service
+
     register(client)
-    client.force_login(User.objects.get(username='newbie'))
-    assert client.get('/my-schedule/').status_code == 200
+    user = User.objects.get(username='newbie')
+    client.force_login(user)
+    assert 'Заявка ожидает подтверждения' in client.get('/my-schedule/').content.decode()
+    staff_service.approve(user.specialistprofile, None)
+    response = client.get('/my-schedule/')
+    assert response.status_code == 200
+    page = response.content.decode()
+    assert 'Заявка ожидает подтверждения' not in page
+    assert 'specialist_schedule.html' in [t.name for t in response.templates]
 
 
 @pytest.mark.django_db

@@ -43,7 +43,7 @@ def find_available_slots(date: datetime.date, service_variant: ServiceVariant) -
     required_cabinet_types = service.required_cabinet_types.all()
     
     # Уволенных (неактивных) пользователей не предлагаем.
-    valid_specialists = SpecialistProfile.objects.filter(services_can_perform=service, user__is_active=True)
+    valid_specialists = SpecialistProfile.objects.active().filter(services_can_perform=service)
     valid_cabinets = Cabinet.objects.filter(
         cabinet_type__in=required_cabinet_types, 
         is_active=True

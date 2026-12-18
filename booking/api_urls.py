@@ -27,6 +27,7 @@ class ThrottledTokenRefreshView(_AuthThrottled, TokenRefreshView):
 from drf_spectacular.views import SpectacularAPIView, SpectacularSwaggerView
 
 from . import api_views
+from . import staff_api
 
 router = DefaultRouter()
 router.register(r'cabinet-types', api_views.CabinetTypeViewSet, basename='api-cabinet-types')
@@ -34,6 +35,7 @@ router.register(r'cabinets', api_views.CabinetViewSet, basename='api-cabinets')
 router.register(r'services', api_views.ServiceViewSet, basename='api-services')
 router.register(r'service-variants', api_views.ServiceVariantViewSet, basename='api-service-variants')
 router.register(r'specialists', api_views.SpecialistViewSet, basename='api-specialists')
+router.register(r'staff', staff_api.StaffViewSet, basename='api-staff')
 router.register(r'specialist-schedules', api_views.SpecialistScheduleViewSet, basename='api-specialist-schedules')
 router.register(r'specialist-schedule-exceptions', api_views.SpecialistScheduleExceptionViewSet, basename='api-specialist-schedule-exceptions')
 router.register(r'schedule-templates', api_views.ScheduleTemplateViewSet, basename='api-schedule-templates')

@@ -159,7 +159,12 @@ class ServiceVariantViewSet(viewsets.ModelViewSet):
 
 
 class SpecialistViewSet(viewsets.ModelViewSet):
-    """Администратор видит всех специалистов, специалист — только свой профиль."""
+    """
+    Администратор видит всех специалистов, специалист — только свой профиль.
+    Создание, отключение и роли — через /api/v1/staff/ (профиль без пользователя создать нельзя,
+    а удаление профиля с бронями запрещено). Здесь — чтение и правка имени/услуг.
+    """
+    http_method_names = ['get', 'patch', 'head', 'options']
     queryset = SpecialistProfile.objects.select_related('user').prefetch_related(
         'services_can_perform', 'schedules'
     ).all().order_by('full_name')
@@ -873,9 +878,9 @@ class SpecialistsForServiceView(APIView):
         service_variant = get_object_or_404(
             ServiceVariant, pk=serializer.validated_data['service_variant_id']
         )
-        specialists = SpecialistProfile.objects.filter(
+        specialists = SpecialistProfile.objects.active().filter(
             services_can_perform=service_variant.service
-        ).values('id', 'full_name')
+        ).order_by('full_name').values('id', 'full_name')
         return Response(list(specialists))
 
 

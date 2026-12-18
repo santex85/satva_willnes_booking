@@ -139,6 +139,17 @@ def unavailability_reason(specialist, start, duration_minutes, *, weekly=None, e
     local_end = local_start + datetime.timedelta(minutes=duration_minutes)
     name = specialist.full_name
 
+    # Заявка и отключённый сотрудник запрещают только будущие записи. Прошлые брони (история,
+    # восстановление из корзины, исправления) остаются редактируемыми.
+    now = timezone.now() if timezone.is_aware(start) else timezone.localtime().replace(tzinfo=None)
+    if start >= now:
+        status = getattr(specialist, 'status', 'active')
+        if status == 'pending':
+            return f'{name}: заявка сотрудника ещё не одобрена — записать к нему нельзя.'
+        user = getattr(specialist, 'user', None)
+        if status == 'inactive' or (user is not None and not user.is_active):
+            return f'{name} отключён (не работает в салоне) — записать к нему нельзя.'
+
     if local_end.date() != local_start.date() and local_end.time() != datetime.time(0, 0):
         return f'{name}: запись не может переходить через полночь.'
 
@@ -179,6 +190,13 @@ def occurrences_unavailability_message(occurrences, specialist, duration_minutes
 
 def ensure_specialist_available(specialist, start, duration_minutes):
     """Бросает SpecialistUnavailableError, если время нерабочее."""
+    if getattr(specialist, 'pk', None):
+        # Статус и вход перечитываются: сотрудника могли отключить после загрузки формы.
+        from .models import SpecialistProfile
+        fresh = SpecialistProfile.objects.select_related('user').filter(pk=specialist.pk).first()
+        if fresh is not None:
+            specialist.status = fresh.status
+            specialist.user = fresh.user
     reason = unavailability_reason(specialist, start, duration_minutes)
     if reason:
         raise SpecialistUnavailableError(reason, code='specialist_unavailable')

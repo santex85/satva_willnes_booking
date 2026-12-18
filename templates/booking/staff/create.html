@@ -1,0 +1,118 @@
+{% extends 'base.html' %}
+{% block title %}Новый сотрудник{% endblock %}
+
+{% block extra_css %}
+<style>
+    .staff-services { columns: 2 14rem; }
+    .staff-services .form-check { break-inside: avoid; }
+</style>
+{% endblock %}
+
+{% block content %}
+<div class="d-flex flex-wrap justify-content-between align-items-center gap-2 mb-3">
+    <h1 class="h3 mb-0"><i class="bi bi-person-plus"></i> Новый сотрудник</h1>
+    <a class="btn btn-outline-secondary btn-sm" href="{% url 'staff_list' %}"><i class="bi bi-arrow-left"></i> Все сотрудники</a>
+</div>
+
+<form method="post" novalidate>
+    {% csrf_token %}
+    {% if form.non_field_errors %}<div class="alert alert-danger">{{ form.non_field_errors|join:" " }}</div>{% endif %}
+
+    <div class="row g-3">
+        <div class="col-12 col-lg-6">
+            <div class="card h-100"><div class="card-body">
+                <h2 class="h6 text-body-secondary mb-3">Кто это</h2>
+                {% for field in form %}{% if field.name in 'full_name username email' %}
+                <div class="mb-3">
+                    <label class="form-label" for="{{ field.id_for_label }}">{{ field.label }}</label>
+                    {{ field }}
+                    {% if field.help_text %}<div class="form-text">{{ field.help_text }}</div>{% endif %}
+                    {% for error in field.errors %}<div class="invalid-feedback d-block">{{ error }}</div>{% endfor %}
+                </div>
+                {% endif %}{% endfor %}
+
+                <div class="mb-1">
+                    <span class="form-label d-block">{{ form.role.label }}</span>
+                    {% for radio in form.role %}
+                    <div class="form-check">
+                        {{ radio.tag }}
+                        <label class="form-check-label" for="{{ radio.id_for_label }}">{{ radio.choice_label }}</label>
+                    </div>
+                    {% endfor %}
+                    <div class="form-text">Администратор работает с календарём, сотрудниками и отчётами. Специалист видит только свои записи и график.</div>
+                </div>
+            </div></div>
+        </div>
+
+        <div class="col-12 col-lg-6" id="specialistPart">
+            <div class="card h-100"><div class="card-body">
+                <h2 class="h6 text-body-secondary mb-3">Работа специалиста</h2>
+                <div class="mb-3">
+                    <div class="d-flex justify-content-between align-items-center">
+                        <span class="form-label mb-0">{{ form.services.label }}</span>
+                        <button type="button" class="btn btn-link btn-sm p-0" id="toggleAllServices">Отметить все</button>
+                    </div>
+                    <div class="staff-services mt-2">
+                        {% for checkbox in form.services %}
+                        <div class="form-check">
+                            {{ checkbox.tag }}
+                            <label class="form-check-label" for="{{ checkbox.id_for_label }}">{{ checkbox.choice_label }}</label>
+                        </div>
+                        {% empty %}
+                        <div class="text-body-secondary small">Услуг пока нет — добавьте их в админке.</div>
+                        {% endfor %}
+                    </div>
+                </div>
+                <div class="mb-3">
+                    <label class="form-label" for="{{ form.template.id_for_label }}">{{ form.template.label }}</label>
+                    {{ form.template }}
+                    <div class="form-text">{{ form.template.help_text }} Точные часы, перерывы и выходные — потом на странице графика.</div>
+                </div>
+            </div></div>
+        </div>
+
+        <div class="col-12">
+            <div class="card"><div class="card-body">
+                <h2 class="h6 text-body-secondary mb-3">Пароль</h2>
+                <div class="row g-3">
+                    {% for field in form %}{% if field.name in 'password1 password2' %}
+                    <div class="col-12 col-md-6">
+                        <label class="form-label" for="{{ field.id_for_label }}">{{ field.label }}</label>
+                        {{ field }}
+                        {% if field.help_text %}<div class="form-text">{{ field.help_text }}</div>{% endif %}
+                        {% for error in field.errors %}<div class="invalid-feedback d-block">{{ error }}</div>{% endfor %}
+                    </div>
+                    {% endif %}{% endfor %}
+                </div>
+            </div></div>
+        </div>
+    </div>
+
+    <div class="d-flex gap-2 mt-3">
+        <button type="submit" class="btn btn-primary"><i class="bi bi-check-lg"></i> Создать сотрудника</button>
+        <a class="btn btn-outline-secondary" href="{% url 'staff_list' %}">Отмена</a>
+    </div>
+</form>
+{% endblock %}
+
+{% block extra_js %}
+<script>
+(function () {
+    var part = document.getElementById('specialistPart');
+    function sync() {
+        var checked = document.querySelector('input[name="role"]:checked');
+        var isSpecialist = !checked || checked.value !== 'admin';
+        part.style.display = isSpecialist ? '' : 'none';
+    }
+    document.querySelectorAll('input[name="role"]').forEach(function (r) { r.addEventListener('change', sync); });
+    sync();
+    var toggle = document.getElementById('toggleAllServices');
+    toggle.addEventListener('click', function () {
+        var boxes = document.querySelectorAll('input[name="services"]');
+        var allOn = Array.prototype.every.call(boxes, function (b) { return b.checked; });
+        boxes.forEach(function (b) { b.checked = !allOn; });
+        toggle.textContent = allOn ? 'Отметить все' : 'Снять все';
+    });
+})();
+</script>
+{% endblock %}

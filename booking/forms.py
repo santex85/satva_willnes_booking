@@ -166,7 +166,7 @@ class QuickBookingForm(forms.Form):
         required=True
     )
     specialist = forms.ModelChoiceField(
-        queryset=SpecialistProfile.objects.all(),
+        queryset=SpecialistProfile.objects.active().order_by('full_name'),
         label='Специалист',
         widget=forms.Select(attrs={'class': 'form-select'}),
         required=True
@@ -313,7 +313,7 @@ class ReportForm(forms.Form):
         initial=datetime.date.today
     )
     specialist = forms.ModelChoiceField(
-        queryset=SpecialistProfile.objects.all().order_by('full_name'),
+        queryset=SpecialistProfile.objects.exclude(status=SpecialistProfile.STATUS_PENDING).order_by('full_name'),
         required=False,
         widget=forms.Select(attrs={'class': 'form-select'}),
         label='Специалист',
@@ -331,6 +331,35 @@ class ReportForm(forms.Form):
             if (end - start).days >= self.MAX_DAYS:
                 raise forms.ValidationError('Период отчёта — не больше года.')
         return cleaned
+
+
+def validate_new_username(value):
+    """Логин нового пользователя: без пробелов, символы Django, уникален без учёта регистра."""
+    from django.contrib.auth.models import User
+    from django.contrib.auth.validators import UnicodeUsernameValidator
+
+    username = (value or '').strip()
+    if any(ch.isspace() for ch in username):
+        raise forms.ValidationError(
+            'Логин не может содержать пробелы. Используйте буквы, цифры и символы @ . + - _ '
+            '(например: anna.ivanova).'
+        )
+    try:
+        UnicodeUsernameValidator()(username)
+    except forms.ValidationError:
+        raise forms.ValidationError(
+            'Логин может содержать только буквы, цифры и символы @ . + - _ (без пробелов).'
+        )
+    if User.objects.filter(username__iexact=username).exists():
+        raise forms.ValidationError('Пользователь с таким логином уже существует.')
+    return username
+
+
+def normalize_full_name(value):
+    full_name = ' '.join((value or '').split())
+    if not full_name:
+        raise forms.ValidationError('Укажите имя.')
+    return full_name
 
 
 class SpecialistRegistrationForm(forms.Form):
@@ -371,30 +400,10 @@ class SpecialistRegistrationForm(forms.Form):
     )
     
     def clean_username(self):
-        from django.contrib.auth.models import User
-        from django.contrib.auth.validators import UnicodeUsernameValidator
-
-        username = (self.cleaned_data.get('username') or '').strip()
-        if any(ch.isspace() for ch in username):
-            raise forms.ValidationError(
-                'Логин не может содержать пробелы. Используйте буквы, цифры и символы @ . + - _ '
-                '(например: anna.ivanova).'
-            )
-        try:
-            UnicodeUsernameValidator()(username)
-        except forms.ValidationError:
-            raise forms.ValidationError(
-                'Логин может содержать только буквы, цифры и символы @ . + - _ (без пробелов).'
-            )
-        if User.objects.filter(username__iexact=username).exists():
-            raise forms.ValidationError('Пользователь с таким логином уже существует.')
-        return username
+        return validate_new_username(self.cleaned_data.get('username'))
 
     def clean_full_name(self):
-        full_name = ' '.join((self.cleaned_data.get('full_name') or '').split())
-        if not full_name:
-            raise forms.ValidationError('Укажите имя.')
-        return full_name
+        return normalize_full_name(self.cleaned_data.get('full_name'))
 
     def clean_password2(self):
         password1 = self.cleaned_data.get('password1')
@@ -457,7 +466,7 @@ class BookingEditForm(forms.ModelForm):
         required=True
     )
     specialist = forms.ModelChoiceField(
-        queryset=SpecialistProfile.objects.all(),
+        queryset=SpecialistProfile.objects.exclude(status=SpecialistProfile.STATUS_PENDING).order_by('full_name'),
         label='Специалист',
         widget=forms.Select(attrs={'class': 'form-select'}),
         required=True
@@ -535,6 +544,11 @@ class BookingEditForm(forms.ModelForm):
             # Устанавливаем начальные значения для новых полей
             self.initial['service_variant'] = self.instance.service_variant
             self.initial['specialist'] = self.instance.specialist
+            # Текущий специалист брони остаётся в списке, даже если его профиль потом изменили.
+            if self.instance.specialist_id:
+                field = self.fields['specialist']
+                field.queryset = (field.queryset | SpecialistProfile.objects.filter(
+                    pk=self.instance.specialist_id)).distinct().order_by('full_name')
             self.initial['cabinet'] = self.instance.cabinet
             series = self.instance.series
             if series:

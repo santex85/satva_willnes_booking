@@ -45,13 +45,14 @@ if [ "$NGINX_CHANGED" = 1 ]; then
 else
     reload_nginx
 fi
+# С этого момента работает версия PREV_SHA — записываем сразу, даже если проверка ниже не пройдёт.
+mark_deployed "$PREV_SHA"
+echo "$(date '+%Y-%m-%dT%H:%M:%S') rollback_to=$PREV_SHA status=rollback" >> "$STATE_DIR/history"
 if [ -n "$WITH_DB" ]; then
     # Затем БД: restore.sh останавливает и снова запускает уже старый контейнер web.
     SATVA_PROJECT_DIR="$PROJECT_DIR" bash "$TOOLS/restore.sh" "$WITH_DB" --yes
 fi
 wait_healthy 30 && wait_healthy_via_nginx 10 || die "Приложение не отвечает — docker compose logs web nginx"
-mark_deployed "$PREV_SHA"
-echo "$(date '+%Y-%m-%dT%H:%M:%S') rollback_to=$PREV_SHA status=rollback" >> "$STATE_DIR/history"
 ok "Работает версия $PREV_SHA"
 exit 0
 }

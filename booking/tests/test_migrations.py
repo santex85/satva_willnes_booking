@@ -48,3 +48,21 @@ def test_latest_migration_is_reversible(migrator):
     migrator.apply_initial_migration(('booking', '0014_user_api_key'))
     state = migrator.apply_tested_migration(('booking', '0013_add_booking_comment'))
     assert 'userapikey' not in {m._meta.model_name for m in state.apps.get_app_config('booking').get_models()}
+
+
+def test_0015_keeps_existing_schedules_and_is_reversible(migrator):
+    import datetime as dt
+
+    old_state = migrator.apply_initial_migration(('booking', '0014_user_api_key'))
+    Schedule = old_state.apps.get_model('booking', 'SpecialistSchedule')
+    _, _, _, specialist = _base_objects(old_state.apps)
+    Schedule.objects.create(specialist=specialist, day_of_week=0, start_time=dt.time(9), end_time=dt.time(18))
+
+    new_state = migrator.apply_tested_migration(('booking', '0015_specialist_schedule_exceptions'))
+    Schedule = new_state.apps.get_model('booking', 'SpecialistSchedule')
+    row = Schedule.objects.get()
+    assert (row.start_time, row.end_time, row.break_start, row.break_end) == (dt.time(9), dt.time(18), None, None)
+    assert new_state.apps.get_model('booking', 'SpecialistScheduleException').objects.count() == 0
+
+    reverted = migrator.apply_tested_migration(('booking', '0014_user_api_key'))
+    assert reverted.apps.get_model('booking', 'SpecialistSchedule').objects.count() == 1

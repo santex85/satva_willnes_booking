@@ -43,7 +43,7 @@ WEB_MATRIX = {
     '/booking/{booking}/': {'anon': LOGIN, 'specialist': DENY_WEB, 'admin': OK, 'superuser': OK},
     '/booking/{booking}/logs/': {'anon': LOGIN, 'specialist': DENY_WEB, 'admin': OK, 'superuser': OK},
     '/booking/{booking}/delete/': {'anon': LOGIN, 'specialist': DENY_WEB, 'admin': OK, 'superuser': OK},
-    '/manage-schedules/': {'anon': LOGIN, 'specialist': DENY_WEB, 'admin': OK, 'superuser': OK},
+    '/manage-schedules/': {'anon': LOGIN, 'specialist': DENY_WEB, 'admin': {302}, 'superuser': {302}},
     '/reports/': {'anon': LOGIN, 'specialist': DENY_WEB, 'admin': OK, 'superuser': OK},
     '/my-schedule/': {
         'anon': LOGIN, 'specialist': OK, 'admin': DENY_WEB,

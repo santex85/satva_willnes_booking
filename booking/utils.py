@@ -48,12 +48,19 @@ def find_available_slots(date: datetime.date, service_variant: ServiceVariant) -
         is_active=True
     )
     
-    # 3. Находим графики работы на этот день
-    day_of_week = date.weekday()
-    schedules = SpecialistSchedule.objects.filter(
-        specialist__in=valid_specialists,
-        day_of_week=day_of_week
-    )
+    # 3. Рабочие окна специалистов на этот день: недельный график с перерывом,
+    #    особые часы и выходные/отпуска (booking/availability.py).
+    from booking.availability import get_day_availability
+    from booking.models import SpecialistScheduleException
+
+    weekly_by_specialist = {}
+    for row in SpecialistSchedule.objects.filter(specialist__in=valid_specialists):
+        weekly_by_specialist.setdefault(row.specialist_id, []).append(row)
+    exceptions_by_specialist = {}
+    for exc in SpecialistScheduleException.objects.filter(
+        specialist__in=valid_specialists, start_date__lte=date, end_date__gte=date,
+    ):
+        exceptions_by_specialist.setdefault(exc.specialist_id, []).append(exc)
     
     # 4. Получаем ВСЕ бронирования на этот день (для проверки конфликтов)
     day_start = timezone.make_aware(datetime.datetime.combine(date, datetime.time.min))
@@ -80,17 +87,23 @@ def find_available_slots(date: datetime.date, service_variant: ServiceVariant) -
     # Используем словарь для группировки слотов по времени и специалисту
     slots_dict = {}
     
-    for schedule in schedules:
-        specialist = schedule.specialist
-        current_time = schedule.start_time
-        
-        # Создаем начальное время для итерации
-        slot_datetime_start = timezone.make_aware(
-            datetime.datetime.combine(date, current_time)
+    work_windows = []
+    for specialist in valid_specialists:
+        day = get_day_availability(
+            specialist, date,
+            weekly=weekly_by_specialist.get(specialist.id, []),
+            exceptions=exceptions_by_specialist.get(specialist.id, []),
         )
+        for window_start, window_end in day.intervals:
+            work_windows.append((specialist, window_start, window_end))
+
+    for specialist, window_start, window_end in work_windows:
+        slot_datetime_start = timezone.make_aware(datetime.datetime.combine(date, window_start))
+        window_end_dt = timezone.make_aware(datetime.datetime.combine(date, window_end))
         slot_datetime_end = slot_datetime_start + datetime.timedelta(minutes=total_slot_duration)
-        
-        while slot_datetime_end.time() <= schedule.end_time:
+
+        # Услуга (без буфера на уборку) должна закончиться до конца рабочего окна.
+        while slot_datetime_start + datetime.timedelta(minutes=duration) <= window_end_dt:
             
             # 6. Проверка: Свободен ли специалист?
             is_specialist_busy = existing_bookings.filter(
@@ -195,28 +208,11 @@ def check_booking_conflicts(start_time, service_variant, specialist, cabinet, ex
         # Это не конфликт, но может быть проблемой - не обрабатываем здесь
         pass
     
-    # Проверяем график работы специалиста
-    date = timezone.localtime(start_time).date()
-    day_of_week = date.weekday()
-    local_start_time = timezone.localtime(start_time).time()
-    
-    schedule = SpecialistSchedule.objects.filter(
-        specialist=specialist,
-        day_of_week=day_of_week
-    ).first()
-    
-    if not schedule:
+    # Проверяем рабочее время специалиста (недельный график, перерыв, выходные, особые часы).
+    from booking.availability import unavailability_reason
+    if unavailability_reason(specialist, start_time, duration):
         conflicts['specialist_not_available'] = True
-    else:
-        # Проверяем что время начала входит в рабочие часы
-        if local_start_time < schedule.start_time:
-            conflicts['specialist_not_available'] = True
-        else:
-            # Проверяем что время окончания не выходит за рабочие часы
-            local_end_time = timezone.localtime(end_time).time()
-            if local_end_time > schedule.end_time:
-                conflicts['specialist_not_available'] = True
-    
+
     # Проверяем что кабинет активен
     if not cabinet.is_active:
         conflicts['cabinet_not_available'] = True

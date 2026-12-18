@@ -168,6 +168,8 @@ class SpecialistSchedule(models.Model):
     day_of_week = models.IntegerField(choices=DAYS_OF_WEEK, verbose_name='День недели')
     start_time = models.TimeField(verbose_name='Начало работы')
     end_time = models.TimeField(verbose_name='Окончание работы')
+    break_start = models.TimeField(null=True, blank=True, verbose_name='Перерыв с')
+    break_end = models.TimeField(null=True, blank=True, verbose_name='Перерыв до')
 
     class Meta:
         verbose_name = 'График работы'
@@ -177,6 +179,120 @@ class SpecialistSchedule(models.Model):
     def __str__(self):
         day_name = dict(self.DAYS_OF_WEEK)[self.day_of_week]
         return f"{self.specialist.full_name} - {day_name} ({self.start_time}-{self.end_time})"
+
+    def clean(self):
+        from django.core.exceptions import ValidationError
+
+        if self.start_time and self.end_time and self.end_time <= self.start_time:
+            raise ValidationError('Окончание работы должно быть позже начала.')
+        if bool(self.break_start) != bool(self.break_end):
+            raise ValidationError('Укажите и начало, и конец перерыва (или оставьте оба пустыми).')
+        if self.break_start and self.break_end:
+            if self.break_end <= self.break_start:
+                raise ValidationError('Конец перерыва должен быть позже начала.')
+            if self.break_start <= self.start_time or self.break_end >= self.end_time:
+                raise ValidationError('Перерыв должен быть внутри рабочего времени.')
+
+
+class SpecialistScheduleException(models.Model):
+    """
+    Исключение из недельного графика на конкретные даты:
+      * kind=off   — не работает: весь день/период (время не задано) или часы внутри дня;
+      * kind=hours — особые часы работы на эти даты (заменяют недельный график).
+    Время вне графика и выходные жёстко блокируют запись к специалисту.
+    """
+    KIND_OFF = 'off'
+    KIND_HOURS = 'hours'
+    KIND_CHOICES = [
+        (KIND_OFF, 'Не работает'),
+        (KIND_HOURS, 'Особые часы работы'),
+    ]
+
+    specialist = models.ForeignKey(
+        SpecialistProfile,
+        on_delete=models.CASCADE,
+        related_name='schedule_exceptions',
+        verbose_name='Специалист'
+    )
+    kind = models.CharField(max_length=10, choices=KIND_CHOICES, verbose_name='Тип')
+    start_date = models.DateField(verbose_name='С даты')
+    end_date = models.DateField(verbose_name='По дату (включительно)')
+    start_time = models.TimeField(null=True, blank=True, verbose_name='С')
+    end_time = models.TimeField(null=True, blank=True, verbose_name='До')
+    comment = models.CharField(max_length=200, blank=True, verbose_name='Комментарий')
+    created_by = models.ForeignKey(
+        User,
+        on_delete=models.SET_NULL,
+        null=True,
+        blank=True,
+        related_name='+',
+        verbose_name='Кем создано'
+    )
+    created_at = models.DateTimeField(auto_now_add=True, verbose_name='Создано')
+
+    class Meta:
+        verbose_name = 'Исключение в графике'
+        verbose_name_plural = 'Исключения в графике (выходные, отпуска, особые часы)'
+        ordering = ['start_date', 'start_time']
+        indexes = [models.Index(fields=['specialist', 'end_date'])]
+        constraints = [
+            models.CheckConstraint(
+                condition=models.Q(end_date__gte=models.F('start_date')),
+                name='schedexc_end_date_gte_start_date',
+            ),
+            models.CheckConstraint(
+                condition=(
+                    models.Q(start_time__isnull=True, end_time__isnull=True)
+                    | models.Q(start_time__isnull=False, end_time__isnull=False,
+                               end_time__gt=models.F('start_time'))
+                ),
+                name='schedexc_times_both_or_none_and_ordered',
+            ),
+            models.CheckConstraint(
+                condition=~models.Q(kind='hours') | models.Q(start_time__isnull=False),
+                name='schedexc_hours_require_times',
+            ),
+        ]
+
+    def __str__(self):
+        period = self.start_date.strftime('%d.%m.%Y')
+        if self.end_date != self.start_date:
+            period += '–' + self.end_date.strftime('%d.%m.%Y')
+        if self.start_time:
+            period += f" {self.start_time:%H:%M}–{self.end_time:%H:%M}"
+        return f"{self.specialist.full_name}: {self.get_kind_display()} {period}"
+
+    @property
+    def is_whole_day(self):
+        return self.start_time is None
+
+
+class ScheduleChangeLog(models.Model):
+    """Журнал изменений графика: кто, когда и что поменял."""
+    specialist = models.ForeignKey(
+        SpecialistProfile,
+        on_delete=models.CASCADE,
+        related_name='schedule_logs',
+        verbose_name='Специалист'
+    )
+    user = models.ForeignKey(
+        User,
+        on_delete=models.SET_NULL,
+        null=True,
+        blank=True,
+        related_name='+',
+        verbose_name='Кто изменил'
+    )
+    message = models.TextField(verbose_name='Изменение')
+    created_at = models.DateTimeField(auto_now_add=True, verbose_name='Когда')
+
+    class Meta:
+        verbose_name = 'Изменение графика'
+        verbose_name_plural = 'Журнал изменений графиков'
+        ordering = ['-created_at']
+
+    def __str__(self):
+        return f"{self.specialist.full_name}: {self.message[:60]}"
 
 
 class ScheduleTemplate(models.Model):
@@ -517,12 +633,52 @@ class Booking(models.Model):
         guest_display = self.guest.display_name if self.guest else (self.guest_name or 'Без имени')
         return f"{guest_display} - {self.service_variant} ({self.start_time})"
 
-    def save(self, *args, **kwargs):
-        """Рассчитываем end_time автоматически"""
+    _SLOT_FIELDS = ('start_time', 'specialist_id', 'service_variant_id', 'status')
+
+    @classmethod
+    def from_db(cls, db, field_names, values):
+        instance = super().from_db(db, field_names, values)
+        if all(f in instance.__dict__ for f in cls._SLOT_FIELDS):
+            instance._original_slot = tuple(instance.__dict__[f] for f in cls._SLOT_FIELDS)
+        return instance
+
+    def refresh_from_db(self, *args, **kwargs):
+        super().refresh_from_db(*args, **kwargs)
+        if all(f in self.__dict__ for f in self._SLOT_FIELDS):
+            self._original_slot = tuple(self.__dict__[f] for f in self._SLOT_FIELDS)
+
+    def needs_availability_check(self):
+        """
+        Проверять рабочее время специалиста нужно при создании брони, переносе, смене
+        мастера/услуги и при возврате отменённой брони в работу. Смена статуса или
+        комментария у существующей брони не проверяется.
+        """
+        if self.status == 'canceled':
+            return False
+        if self._state.adding:
+            return True
+        original = getattr(self, '_original_slot', None)
+        if original is None:
+            return False
+        start, specialist_id, variant_id, status = original
+        return (
+            start != self.start_time
+            or specialist_id != self.specialist_id
+            or variant_id != self.service_variant_id
+            or status == 'canceled'
+        )
+
+    def save(self, *args, skip_availability_check=False, **kwargs):
+        """Рассчитываем end_time автоматически и не даём записать к мастеру в нерабочее время."""
+        if not skip_availability_check and self.needs_availability_check():
+            from booking.availability import ensure_specialist_available
+
+            ensure_specialist_available(self.specialist, self.start_time, self.service_variant.duration_minutes)
         settings = SystemSettings.get_solo()
         total_duration = self.service_variant.duration_minutes + settings.buffer_time_minutes
         self.end_time = self.start_time + timedelta(minutes=total_duration)
         super().save(*args, **kwargs)
+        self._original_slot = tuple(getattr(self, f) for f in self._SLOT_FIELDS)
 
 
 class CabinetClosure(models.Model):

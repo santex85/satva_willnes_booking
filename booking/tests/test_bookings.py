@@ -183,8 +183,8 @@ class TestReports:
 
 
 class TestSchedules:
-    @known_bug('STAFF-6/LIVE-15', 'POST /manage-schedules/ без специалиста падает с 500')
     def test_manage_schedules_post_without_specialist(self, admin_client_):
+        # Старая страница больше не редактирует график — перенаправляет на «График специалистов».
         response = admin_client_.post('/manage-schedules/', {
             'form-TOTAL_FORMS': '1', 'form-INITIAL_FORMS': '0',
             'form-0-day_of_week': '0', 'form-0-start_time': '09:00', 'form-0-end_time': '18:00',

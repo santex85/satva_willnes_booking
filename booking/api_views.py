@@ -46,6 +46,7 @@ from .serializers import (
     BookingLogSerializer,
     SpecialistProfileSerializer,
     SpecialistScheduleSerializer,
+    SpecialistScheduleExceptionSerializer,
     ScheduleTemplateSerializer,
     ApplyTemplateSerializer,
     CabinetSerializer,
@@ -81,6 +82,7 @@ from .permissions import (
     is_specialist_user,
 )
 from .utils import find_available_slots, check_booking_conflicts
+from .availability import unavailability_reason
 from .restore_utils import restore_booking, restore_series
 from .log_utils import log_booking_action, get_booking_changes
 from .guest_utils import find_similar_guests, normalize_guest_name, find_duplicate_groups, merge_guests
@@ -160,12 +162,73 @@ class SpecialistViewSet(viewsets.ModelViewSet):
     ordering_fields = ['full_name', 'id']
 
 
-class SpecialistScheduleViewSet(viewsets.ModelViewSet):
+class SpecialistScheduleViewSet(viewsets.ReadOnlyModelViewSet):
+    """
+    Недельный график — только чтение. Изменение графика (с проверкой существующих броней и журналом)
+    выполняется на странице «Рабочее время» или через /specialist-schedule-exceptions/ и шаблоны.
+    """
     queryset = SpecialistSchedule.objects.select_related('specialist').all().order_by('specialist__full_name', 'day_of_week')
     serializer_class = SpecialistScheduleSerializer
     permission_classes = [IsAdminOrReadOnly]
     filterset_fields = ['specialist', 'day_of_week']
     ordering_fields = ['day_of_week', 'id']
+
+
+class SpecialistScheduleExceptionViewSet(mixins.ListModelMixin, mixins.RetrieveModelMixin,
+                                         mixins.CreateModelMixin, mixins.DestroyModelMixin,
+                                         viewsets.GenericViewSet):
+    """
+    Выходные, отпуска, нерабочие часы и особые часы специалиста.
+    Администратор — для любого специалиста, специалист — только для себя.
+    Создание/удаление проходит проверку броней: 409 code=schedule_conflict, если брони окажутся вне графика.
+    """
+    serializer_class = SpecialistScheduleExceptionSerializer
+    filterset_fields = ['specialist', 'kind']
+    ordering_fields = ['start_date', 'id']
+
+    def get_queryset(self):
+        from .models import SpecialistScheduleException
+        qs = SpecialistScheduleException.objects.select_related('specialist').order_by('start_date', 'start_time')
+        if is_admin_user(self.request.user):
+            return qs
+        return qs.filter(specialist__user=self.request.user)
+
+    def _check_target(self, specialist):
+        if not is_admin_user(self.request.user) and specialist.user_id != self.request.user.id:
+            from rest_framework.exceptions import PermissionDenied
+            raise PermissionDenied('Можно менять только свой график')
+
+    def _conflict(self, error):
+        return Response({
+            'detail': f'{len(error.bookings)} записей окажутся в нерабочем времени — сначала перенесите их.',
+            'code': 'schedule_conflict',
+            'bookings': [b.pk for b, _ in error.bookings],
+        }, status=status.HTTP_409_CONFLICT)
+
+    def create(self, request, *args, **kwargs):
+        from .schedule_service import ScheduleConflictError, add_exception
+
+        serializer = self.get_serializer(data=request.data)
+        serializer.is_valid(raise_exception=True)
+        data = dict(serializer.validated_data)
+        specialist = data.pop('specialist')
+        self._check_target(specialist)
+        try:
+            exc = add_exception(specialist, request.user, **data)
+        except ScheduleConflictError as error:
+            return self._conflict(error)
+        return Response(self.get_serializer(exc).data, status=status.HTTP_201_CREATED)
+
+    def destroy(self, request, *args, **kwargs):
+        from .schedule_service import ScheduleConflictError, delete_exception
+
+        exc = self.get_object()
+        self._check_target(exc.specialist)
+        try:
+            delete_exception(exc, request.user)
+        except ScheduleConflictError as error:
+            return self._conflict(error)
+        return Response(status=status.HTTP_204_NO_CONTENT)
 
 
 class ScheduleTemplateViewSet(viewsets.ModelViewSet):
@@ -180,7 +243,15 @@ class ScheduleTemplateViewSet(viewsets.ModelViewSet):
         serializer = ApplyTemplateSerializer(data=request.data)
         serializer.is_valid(raise_exception=True)
         specialist = get_object_or_404(SpecialistProfile, pk=serializer.validated_data['specialist_id'])
-        count = template.apply_to_specialist(specialist)
+        from .schedule_service import ScheduleConflictError, apply_template
+        try:
+            count = apply_template(specialist, template, request.user)
+        except ScheduleConflictError as error:
+            return Response({
+                'detail': f'{len(error.bookings)} записей окажутся в нерабочем времени — сначала перенесите их.',
+                'code': 'schedule_conflict',
+                'bookings': [b.pk for b, _ in error.bookings],
+            }, status=status.HTTP_409_CONFLICT)
         return Response({
             'success': True,
             'message': f'Шаблон применён ({count} дней)',
@@ -301,6 +372,13 @@ class BookingViewSet(viewsets.ModelViewSet):
                 occurrences = series.generate_datetimes()
                 if not occurrences:
                     raise serializers_validation_error('Не удалось построить расписание повторов')
+                from .availability import SpecialistUnavailableError, occurrences_unavailability_message
+                blocked = occurrences_unavailability_message(
+                    occurrences, serializer.validated_data['specialist'],
+                    serializer.validated_data['service_variant'].duration_minutes,
+                )
+                if blocked:
+                    raise SpecialistUnavailableError(blocked, code='specialist_unavailable')
                 series.save()
                 created = []
                 for index, start_dt in enumerate(occurrences, start=1):
@@ -421,10 +499,14 @@ class BookingViewSet(viewsets.ModelViewSet):
             cabinet=data['cabinet'],
             exclude_booking_id=data.get('exclude_booking_id'),
         )
+        unavailable = unavailability_reason(data['specialist'], start, data['service_variant'].duration_minutes)
         return Response({
             'has_conflicts': bool(conflicts),
             'conflicts': conflicts or {},
             'message': format_conflict_message(conflicts) if conflicts else '',
+            # Жёсткий запрет: специалист не работает в это время — создать бронь нельзя.
+            'blocked': bool(unavailable),
+            'blocked_reason': unavailable or '',
         })
 
     @action(detail=True, methods=['get'], url_path='logs')

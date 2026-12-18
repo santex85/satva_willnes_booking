@@ -34,6 +34,7 @@ from .models import (
 )
 from .decorators import admin_required, specialist_required, staff_required
 from .utils import find_available_slots, check_booking_conflicts
+from .availability import SpecialistUnavailableError, unavailability_reason
 from .restore_utils import restore_booking, restore_series, check_restore_conflicts
 from .signals import set_current_user, clear_thread_locals
 from .log_utils import log_booking_action, get_booking_changes
@@ -76,6 +77,17 @@ def build_series_from_payload(start_time, recurrence_payload, *, created_by=None
     if created_by is not None:
         target_series.created_by = created_by
     return target_series
+
+
+def _unavailable_json(reason):
+    """Ответ для жёсткого запрета записи в нерабочее время специалиста."""
+    return JsonResponse({'success': False, 'error': reason, 'code': 'specialist_unavailable'}, status=400)
+
+
+def _occurrences_unavailability(occurrences, specialist, service_variant):
+    """Текст ошибки, если хоть одно повторение серии попадает на нерабочее время, иначе None."""
+    from .availability import occurrences_unavailability_message
+    return occurrences_unavailability_message(occurrences, specialist, service_variant.duration_minutes)
 
 
 def detect_occurrence_conflicts(occurrences, service_variant, specialist, cabinet, exclude_ids=None):
@@ -184,6 +196,10 @@ def handle_series_booking_update(booking, updated_booking, recurrence_payload, u
     occurrences = series.generate_datetimes()
     if not occurrences:
         raise RecurrenceError('Не удалось построить повторяющиеся даты')
+
+    series_block = _occurrences_unavailability(occurrences, updated_booking.specialist, updated_booking.service_variant)
+    if series_block:
+        raise RecurrenceError(series_block)
 
     conflicts = detect_occurrence_conflicts(
         occurrences,
@@ -323,9 +339,20 @@ def calendar_view(request):
 @admin_required
 def specialists_overview_view(request):
     """
-    Таблица графика работы всех специалистов на неделю.
+    Рабочее время всех специалистов на текущую неделю (или ?week=+1/-1):
+    недельный график с перерывами, выходные, отпуска и особые часы.
     """
-    week_days = SpecialistSchedule.DAYS_OF_WEEK
+    from .availability import get_day_availability
+    from .models import SpecialistScheduleException
+
+    try:
+        week_offset = max(-52, min(52, int(request.GET.get('week', 0))))
+    except (TypeError, ValueError):
+        week_offset = 0
+    today = timezone.localdate()
+    week_start = today - datetime.timedelta(days=today.weekday()) + datetime.timedelta(weeks=week_offset)
+    dates = [week_start + datetime.timedelta(days=i) for i in range(7)]
+    week_days = [(d.weekday(), d) for d in dates]
 
     specialists = (
         SpecialistProfile.objects
@@ -333,30 +360,37 @@ def specialists_overview_view(request):
         .prefetch_related('services_can_perform', 'schedules')
         .order_by('full_name')
     )
+    exceptions_by_specialist = {}
+    for exc in SpecialistScheduleException.objects.filter(start_date__lte=dates[-1], end_date__gte=dates[0]):
+        exceptions_by_specialist.setdefault(exc.specialist_id, []).append(exc)
 
     specialists_data = []
     for specialist in specialists:
-        schedules_map = {day: None for day, _ in week_days}
-        for schedule in specialist.schedules.all():
-            schedules_map[schedule.day_of_week] = schedule
-
+        weekly = list(specialist.schedules.all())
+        exceptions = exceptions_by_specialist.get(specialist.id, [])
         day_entries = []
-        for day_value, day_label in week_days:
+        for date in dates:
+            availability = get_day_availability(specialist, date, weekly=weekly, exceptions=exceptions)
             day_entries.append({
-                'day_value': day_value,
-                'day_label': day_label,
-                'schedule': schedules_map.get(day_value),
+                'date': date,
+                'is_today': date == today,
+                'availability': availability,
+                'has_exception': any(e.start_date <= date <= e.end_date for e in exceptions),
             })
 
         specialists_data.append({
             'specialist': specialist,
             'services': list(specialist.services_can_perform.all()),
             'day_entries': day_entries,
+            'weekly_missing': not weekly,
         })
 
     context = {
         'week_days': week_days,
         'specialists_data': specialists_data,
+        'week_offset': week_offset,
+        'week_start': dates[0],
+        'week_end': dates[-1],
     }
 
     return render(request, 'specialists_overview.html', context)
@@ -1181,7 +1215,19 @@ def validate_booking_edit_view(request, pk):
         service_variant = get_object_or_404(ServiceVariant, id=service_variant_id)
         specialist = get_object_or_404(SpecialistProfile, id=specialist_id)
         cabinet = get_object_or_404(Cabinet, id=cabinet_id)
-        
+
+        # Нерабочее время специалиста — это запрет, а не предупреждение
+        # (если время/специалист/услуга меняются — как и при сохранении).
+        slot_changed = (
+            booking.start_time != start_time
+            or booking.specialist_id != specialist.id
+            or booking.service_variant_id != service_variant.id
+        )
+        if slot_changed:
+            reason = unavailability_reason(specialist, start_time, service_variant.duration_minutes)
+            if reason:
+                return JsonResponse({'valid': False, 'error': reason, 'code': 'specialist_unavailable'})
+
         # Проверяем конфликты (только для предупреждения, не блокируем)
         conflicts = check_booking_conflicts(
             start_time=start_time,
@@ -1190,6 +1236,8 @@ def validate_booking_edit_view(request, pk):
             cabinet=cabinet,
             exclude_booking_id=booking.id
         )
+        if conflicts and not slot_changed:
+            conflicts['specialist_not_available'] = False
         
         # Формируем предупреждение если есть конфликты, но не блокируем
         warning = None
@@ -1326,6 +1374,11 @@ def quick_create_booking_view(request):
                 
                 recurrence_payload = form.cleaned_data.get('recurrence_payload')
 
+                if not recurrence_payload:
+                    reason = unavailability_reason(specialist, final_start_time, service_variant.duration_minutes)
+                    if reason:
+                        return _unavailable_json(reason)
+
                 with transaction.atomic():
                     if recurrence_payload:
                         series = build_series_from_payload(
@@ -1338,6 +1391,9 @@ def quick_create_booking_view(request):
                             return JsonResponse({
                                 'error': 'Не удалось построить расписание повторов'
                             }, status=400)
+                        series_block = _occurrences_unavailability(occurrences, specialist, service_variant)
+                        if series_block:
+                            return _unavailable_json(series_block)
 
                         conflicts = detect_occurrence_conflicts(
                             occurrences,
@@ -1429,6 +1485,8 @@ def quick_create_booking_view(request):
                             'booking_id': booking.id
                         })
                 
+            except SpecialistUnavailableError as e:
+                return _unavailable_json(e.message)
             except Exception as e:
                 logger.error(f"Error creating quick booking: {e}", exc_info=True)
                 import traceback
@@ -1483,6 +1541,12 @@ def duplicate_booking_view(request):
     except ValueError:
         return JsonResponse({'success': False, 'error': 'Неверный формат даты'}, status=400)
 
+    reason = unavailability_reason(
+        original_booking.specialist, target_start, original_booking.service_variant.duration_minutes
+    )
+    if reason:
+        return _unavailable_json(reason)
+
     conflicts = check_booking_conflicts(
         start_time=target_start,
         service_variant=original_booking.service_variant,
@@ -1535,6 +1599,8 @@ def duplicate_booking_view(request):
                 message=f'Создана копия: бронирование #{duplicated_booking.id}',
                 request=request
             )
+    except SpecialistUnavailableError as exc:
+        return _unavailable_json(exc.message)
     except Exception as exc:
         logger.error(
             f"Unable to duplicate booking #{original_booking.id}: {exc}",
@@ -1600,7 +1666,12 @@ def update_booking_time_view(request):
         except ValueError as e:
             logger.error(f"Invalid datetime format in update_booking_time_view: {start_datetime_str}, error: {e}")
             return JsonResponse({'error': 'Неверный формат даты и времени'}, status=400)
-        
+
+        # Нерабочее время специалиста — жёсткий запрет (в отличие от конфликтов).
+        reason = unavailability_reason(booking.specialist, new_start_time, booking.service_variant.duration_minutes)
+        if reason:
+            return _unavailable_json(reason)
+
         # Проверяем конфликты для предупреждения (не блокируем обновление)
         conflicts = check_booking_conflicts(
             start_time=new_start_time,
@@ -1655,6 +1726,8 @@ def update_booking_time_view(request):
         
         return JsonResponse(response_data)
         
+    except SpecialistUnavailableError as e:
+        return _unavailable_json(e.message)
     except (ValueError, TypeError) as e:
         logger.error(f"Error updating booking time: {e}", exc_info=True)
         return JsonResponse({'error': 'Неверный формат данных'}, status=400)
@@ -1752,134 +1825,72 @@ class BookingDeleteView(DeleteView):
 @admin_required
 def manage_schedules_view(request):
     """
-    Управление графиками работы специалистов.
+    Старая страница управления графиками. Редактирование графика теперь только на странице
+    «Рабочее время» специалиста (с проверкой броней и журналом) — перенаправляем туда.
     """
-    SpecialistScheduleFormSet = modelformset_factory(
-        SpecialistSchedule,
-        form=SpecialistScheduleForm,
-        extra=7,
-        max_num=7,
-        can_delete=True
-    )
-    
     specialist_id = request.GET.get('specialist') or request.POST.get('specialist')
-    specialist = None
-    
-    if specialist_id:
+    if specialist_id and str(specialist_id).isdigit():
         specialist = get_object_or_404(SpecialistProfile, id=specialist_id)
-    
-    if request.method == 'POST':
-        formset = SpecialistScheduleFormSet(request.POST, request.FILES)
-        if formset.is_valid():
-            instances = formset.save(commit=False)
-            for instance in instances:
-                instance.specialist = specialist
-                instance.save()
-            formset.save_m2m()
-            for obj in formset.deleted_objects:
-                obj.delete()
-            messages.success(request, 'Расписание успешно сохранено')
-            redirect_url = reverse('manage_schedules')
-            return redirect(f'{redirect_url}?specialist={specialist.id}')
-    else:
-        if specialist:
-            formset = SpecialistScheduleFormSet(queryset=SpecialistSchedule.objects.filter(specialist=specialist))
-        else:
-            formset = SpecialistScheduleFormSet(queryset=SpecialistSchedule.objects.none())
-    
-    # Загружаем шаблоны для отображения
-    from .models import ScheduleTemplate
-    templates = ScheduleTemplate.objects.all()
-    
-    return render(request, 'booking/manage_schedules.html', {
-        'formset': formset,
-        'specialists': SpecialistProfile.objects.all(),
-        'selected_specialist': specialist,
-        'templates': templates
+        return redirect('specialist_working_hours', specialist_id=specialist.id)
+    return redirect('specialists_overview')
+
+
+def _schedule_conflict_json(error):
+    first = error.bookings[0]
+    return JsonResponse({
+        'success': False,
+        'code': 'schedule_conflict',
+        'error': (f'Изменение не сохранено: {len(error.bookings)} записей окажутся в нерабочем времени '
+                  f'(например, {timezone.localtime(first[0].start_time):%d.%m.%Y %H:%M}). '
+                  'Сначала перенесите эти записи.'),
+    }, status=409)
+
+
+@admin_required
+@require_POST
+def copy_schedule_view(request):
+    """Копирование недельного графика от одного специалиста к другому (через проверку броней)."""
+    from .schedule_service import ScheduleConflictError, copy_weekly_schedule
+
+    source_specialist_id = request.POST.get('source_specialist_id')
+    target_specialist_id = request.POST.get('target_specialist_id')
+    if not source_specialist_id or not target_specialist_id:
+        return JsonResponse({'error': 'Не указаны специалисты'}, status=400)
+    if source_specialist_id == target_specialist_id:
+        return JsonResponse({'error': 'Нельзя копировать расписание к самому себе'}, status=400)
+
+    source_specialist = get_object_or_404(SpecialistProfile, id=source_specialist_id)
+    target_specialist = get_object_or_404(SpecialistProfile, id=target_specialist_id)
+    try:
+        changed = copy_weekly_schedule(source_specialist, target_specialist, request.user)
+    except ScheduleConflictError as error:
+        return _schedule_conflict_json(error)
+    return JsonResponse({
+        'success': True,
+        'message': 'Расписание скопировано' if changed else 'Расписание уже совпадает',
     })
 
 
 @admin_required
-def copy_schedule_view(request):
-    """
-    Копирование расписания от одного специалиста к другому.
-    """
-    if request.method != 'POST':
-        return JsonResponse({'error': 'Только POST запросы'}, status=405)
-    
-    source_specialist_id = request.POST.get('source_specialist_id')
-    target_specialist_id = request.POST.get('target_specialist_id')
-    
-    if not source_specialist_id or not target_specialist_id:
-        return JsonResponse({'error': 'Не указаны специалисты'}, status=400)
-    
-    if source_specialist_id == target_specialist_id:
-        return JsonResponse({'error': 'Нельзя копировать расписание к самому себе'}, status=400)
-    
-    try:
-        source_specialist = get_object_or_404(SpecialistProfile, id=source_specialist_id)
-        target_specialist = get_object_or_404(SpecialistProfile, id=target_specialist_id)
-        
-        # Получаем все расписания исходного специалиста
-        source_schedules = SpecialistSchedule.objects.filter(specialist=source_specialist)
-        
-        copied_count = 0
-        for source_schedule in source_schedules:
-            # Создаем или обновляем расписание целевого специалиста
-            schedule, created = SpecialistSchedule.objects.update_or_create(
-                specialist=target_specialist,
-                day_of_week=source_schedule.day_of_week,
-                defaults={
-                    'start_time': source_schedule.start_time,
-                    'end_time': source_schedule.end_time,
-                }
-            )
-            if created or schedule.start_time != source_schedule.start_time or schedule.end_time != source_schedule.end_time:
-                copied_count += 1
-        
-        logger.info(f"Schedule copied from {source_specialist.full_name} to {target_specialist.full_name}, {copied_count} days copied")
-        
-        return JsonResponse({
-            'success': True,
-            'message': f'Расписание успешно скопировано ({copied_count} дней)'
-        })
-        
-    except Exception as e:
-        logger.error(f"Error copying schedule: {e}", exc_info=True)
-        return JsonResponse({'error': 'Ошибка при копировании расписания'}, status=500)
-
-
-@admin_required
+@require_POST
 def apply_template_view(request):
-    """
-    Применение шаблона расписания к специалисту.
-    """
-    if request.method != 'POST':
-        return JsonResponse({'error': 'Только POST запросы'}, status=405)
-    
+    """Применение шаблона расписания к специалисту (через проверку броней)."""
+    from .schedule_service import ScheduleConflictError, apply_template
+
     specialist_id = request.POST.get('specialist_id')
     template_id = request.POST.get('template_id')
-    
     if not specialist_id or not template_id:
         return JsonResponse({'error': 'Не указаны специалист или шаблон'}, status=400)
-    
+    specialist = get_object_or_404(SpecialistProfile, id=specialist_id)
+    template = get_object_or_404(ScheduleTemplate, id=template_id)
     try:
-        specialist = get_object_or_404(SpecialistProfile, id=specialist_id)
-        template = get_object_or_404(ScheduleTemplate, id=template_id)
-        
-        # Применяем шаблон к специалисту
-        applied_count = template.apply_to_specialist(specialist)
-        
-        logger.info(f"Template '{template.name}' applied to {specialist.full_name}, {applied_count} days applied")
-        
-        return JsonResponse({
-            'success': True,
-            'message': f'Шаблон "{template.name}" успешно применен ({applied_count} дней)'
-        })
-        
-    except Exception as e:
-        logger.error(f"Error applying template: {e}", exc_info=True)
-        return JsonResponse({'error': 'Ошибка при применении шаблона'}, status=500)
+        applied_count = apply_template(specialist, template, request.user)
+    except ScheduleConflictError as error:
+        return _schedule_conflict_json(error)
+    return JsonResponse({
+        'success': True,
+        'message': f'Шаблон "{template.name}" успешно применен ({applied_count} дней)'
+    })
 
 
 # Reports view
@@ -2449,27 +2460,19 @@ def specialist_register_view(request):
     if request.method == 'POST':
         form = SpecialistRegistrationForm(request.POST)
         if form.is_valid():
-            # Создаем пользователя
-            user = User.objects.create_user(
-                username=form.cleaned_data['username'],
-                email=form.cleaned_data['email'] or '',
-                password=form.cleaned_data['password1']
-            )
-            
-            # Добавляем в группу Specialist
-            try:
-                specialist_group = Group.objects.get(name='Specialist')
+            # Пользователь, группа и профиль создаются вместе: либо всё, либо ничего.
+            with transaction.atomic():
+                user = User.objects.create_user(
+                    username=form.cleaned_data['username'],
+                    email=form.cleaned_data['email'] or '',
+                    password=form.cleaned_data['password1']
+                )
+                specialist_group, _ = Group.objects.get_or_create(name='Specialist')
                 user.groups.add(specialist_group)
-            except Group.DoesNotExist:
-                # Если группа не существует, создаем её
-                specialist_group = Group.objects.create(name='Specialist')
-                user.groups.add(specialist_group)
-            
-            # Создаем профиль специалиста
-            SpecialistProfile.objects.create(
-                user=user,
-                full_name=form.cleaned_data['full_name']
-            )
+                SpecialistProfile.objects.create(
+                    user=user,
+                    full_name=form.cleaned_data['full_name']
+                )
             
             messages.success(request, 'Регистрация успешна! Теперь вы можете войти в систему.')
             return redirect('login')

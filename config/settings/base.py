@@ -169,6 +169,10 @@ MEDIA_ROOT = BASE_DIR / 'media'
 
 DEFAULT_AUTO_FIELD = 'django.db.models.BigAutoField'
 
+# Bootstrap-классы для django.contrib.messages (error -> alert-danger)
+from django.contrib.messages import constants as _message_constants  # noqa: E402
+MESSAGE_TAGS = {_message_constants.ERROR: 'danger'}
+
 # Login/Logout redirects
 LOGIN_REDIRECT_URL = 'index'
 LOGOUT_REDIRECT_URL = 'login'
@@ -245,6 +249,7 @@ REST_FRAMEWORK = {
     ],
     'DEFAULT_PAGINATION_CLASS': 'rest_framework.pagination.PageNumberPagination',
     'PAGE_SIZE': 50,
+    'EXCEPTION_HANDLER': 'booking.api_exceptions.exception_handler',
 }
 
 SPECTACULAR_SETTINGS = {

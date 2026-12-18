@@ -1,0 +1,25 @@
+# Линтер. Новый код проверяется строго (pyflakes + синтаксис + bare except).
+# Существующий долг перечислен явно в per-file-ignores: убирайте коды из списка,
+# когда правите соответствующий файл. Список не должен расти.
+target-version = "py312"
+line-length = 120
+extend-exclude = ["booking/migrations", ".venv", "venv", "frontend", "staticfiles"]
+
+[lint]
+select = ["E9", "F", "E722"]
+
+[lint.per-file-ignores]
+"config/settings/*.py" = ["F403", "F405", "E402"]
+"config/settings_production.py" = ["F403"]
+# --- legacy-долг (аудит 2026-12-18) ---
+"booking/views.py" = ["F401", "F541", "F811", "F841", "F821"]  # F821: LIVE-2, исправить в PR с фиксами
+"booking/signals.py" = ["E402", "F401"]
+"booking/guest_utils.py" = ["F401", "F841"]
+"booking/models.py" = ["E722"]
+"booking/admin.py" = ["F401"]
+"booking/api_views.py" = ["F401"]
+"booking/log_utils.py" = ["F401"]
+"booking/restore_utils.py" = ["F401"]
+"booking/serializers.py" = ["F401"]
+"booking/utils.py" = ["F401"]
+"booking/management/commands/find_duplicate_guests.py" = ["F401"]

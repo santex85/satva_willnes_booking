@@ -81,3 +81,18 @@ coverage.xml
 .pytest_cache/
 .mypy_cache/
 
+
+# Локальная разработка, тесты и CI — не нужны в прод-образе
+.dev/
+.claude/
+frontend/
+.github/
+backups/
+*.sql
+*.sql.gz
+*.dump
+test-results/
+.coverage
+coverage.xml
+openapi-schema.yml
+server_info_*.md

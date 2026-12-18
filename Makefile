@@ -1,4 +1,4 @@
-.PHONY: help build up down restart logs shell migrate createsuperuser collectstatic backup backup-safe restore restore-safe deploy deploy-full deploy-safe deploy-remote health-check
+.PHONY: help build up down restart logs shell migrate createsuperuser collectstatic backup backup-safe restore restore-safe deploy deploy-full deploy-safe deploy-remote health-check dev-venv dev-up dev-down dev-migrate dev-seed dev-run dev-reset dev-audit lint test test-cov test-e2e
 
 help: ## Показать эту справку
 	@echo "Доступные команды:"
@@ -49,8 +49,8 @@ collectstatic: ## Собрать статические файлы
 shell-django: ## Django shell
 	docker compose exec web python manage.py shell
 
-test: ## Запустить тесты
-	docker compose exec web python manage.py test
+test: ## Запустить автотесты локально (pytest, отдельная test-БД на dev-Postgres)
+	$(DEV_PY) -m pytest
 
 status: ## Показать статус контейнеров
 	docker compose ps
@@ -171,3 +171,48 @@ rollback-quick: ## Быстрый откат к предыдущему сост�
 rollback-info: ## Показать информацию о последнем деплое
 	@./scripts/rollback_quick.sh --info
 
+# ---------------------------------------------------------------------------
+# Локальная разработка и тесты (не трогают прод и локальную БД на 5432)
+# ---------------------------------------------------------------------------
+DEV_COMPOSE := docker compose -f docker-compose.dev.yml
+DEV_VENV ?= .venv
+DEV_PY := $(DEV_VENV)/bin/python
+DEV_ENV := DJANGO_SETTINGS_MODULE=config.settings
+
+dev-venv: ## Создать .venv и поставить зависимости для разработки
+	python3.12 -m venv $(DEV_VENV)
+	$(DEV_PY) -m pip install --upgrade pip
+	$(DEV_PY) -m pip install -r requirements-dev.txt
+
+dev-up: ## Поднять dev-Postgres (127.0.0.1:5460)
+	$(DEV_COMPOSE) up -d --wait db
+
+dev-down: ## Остановить dev-Postgres (данные сохраняются)
+	$(DEV_COMPOSE) down
+
+dev-migrate: ## Применить миграции к dev-БД
+	$(DEV_ENV) $(DEV_PY) manage.py migrate
+
+dev-seed: ## Наполнить dev-БД демо-данными (пароли — в .dev/demo_credentials.txt)
+	$(DEV_ENV) $(DEV_PY) manage.py seed_demo
+
+dev-run: ## Запустить dev-сервер на http://127.0.0.1:8000
+	$(DEV_ENV) $(DEV_PY) manage.py runserver 127.0.0.1:8000
+
+dev-reset: ## Пересоздать dev-БД с нуля (удаляет ТОЛЬКО dev-volume satva_dev_pg)
+	$(DEV_COMPOSE) down -v
+	$(DEV_COMPOSE) up -d --wait db
+	$(DEV_ENV) $(DEV_PY) manage.py migrate
+	$(DEV_ENV) $(DEV_PY) manage.py seed_demo
+
+dev-audit: ## Read-only проверка целостности данных dev-БД (та же команда, что для прода)
+	$(DEV_ENV) $(DEV_PY) manage.py data_audit
+
+lint: ## Проверить код ruff
+	$(DEV_PY) -m ruff check .
+
+test-e2e: ## E2E-сценарии в браузере (Playwright, нужен: .venv/bin/python -m playwright install chromium)
+	$(DEV_PY) -m pytest -m e2e booking/tests/e2e
+
+test-cov: ## Автотесты с отчётом покрытия
+	$(DEV_PY) -m pytest --cov=booking --cov-report=term-missing

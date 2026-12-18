@@ -214,6 +214,18 @@ class GuestSerializer(serializers.ModelSerializer):
         )
         return guest
 
+    def update(self, instance, validated_data):
+        """Переименование: пересчитываем normalized_name и имя во всех бронях гостя."""
+        from .guest_utils import normalize_guest_name
+        display = ' '.join((validated_data.get('display_name') or instance.display_name).split())
+        normalized = normalize_guest_name(display)
+        if Guest.objects.filter(normalized_name=normalized).exclude(pk=instance.pk).exists():
+            raise serializers.ValidationError({'display_name': 'Гость с таким именем уже есть — объедините гостей.'})
+        instance.display_name, instance.normalized_name = display, normalized
+        instance.save(update_fields=['display_name', 'normalized_name', 'updated_at'])
+        instance.bookings.update(guest_name=display)
+        return instance
+
 
 class MergeGuestsSerializer(serializers.Serializer):
     primary_guest_id = serializers.IntegerField()

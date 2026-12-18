@@ -114,10 +114,10 @@
         var urlParams = new URLSearchParams(window.location.search);
         var startDate = urlParams.get('start_date') || '';
         var endDate = urlParams.get('end_date') || '';
-        var guestNamesParam = encodeURIComponent(names.join(','));
-        var downloadUrl = '/reports/download-guest/?start_date=' + encodeURIComponent(startDate) + 
-                         '&end_date=' + encodeURIComponent(endDate) + 
-                         '&guest_names=' + guestNamesParam;
+        // Имена — повторяющимся параметром: в именах бывают запятые и «+».
+        var guestNamesParam = names.map(function (n) { return 'guest_name=' + encodeURIComponent(n); }).join('&');
+        var downloadUrl = '/reports/download-guest/?start_date=' + encodeURIComponent(startDate) +
+                         '&end_date=' + encodeURIComponent(endDate) + '&' + guestNamesParam;
 
         var detailHtml = '<tr class="detail-row guest-merged-detail">' +
             '<td colspan="11" class="p-0 border-0 align-top">' +

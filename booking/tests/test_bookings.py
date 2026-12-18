@@ -6,7 +6,6 @@ from django.utils import timezone
 
 from booking.models import Booking, BookingLog, BookingSeries, DeletedBooking
 from booking.tests import factories as f
-from booking.tests.utils import known_bug
 from booking.utils import check_booking_conflicts, find_available_slots
 
 
@@ -153,7 +152,6 @@ class TestReports:
         assert response.status_code == 200
         assert 'text/csv' in response['Content-Type']
 
-    @known_bug('LIVE-2', 'скачивание отчёта по гостю всегда 500: view не возвращает response')
     def test_guest_report_download(self, admin_client_, booking):
         today = timezone.localdate()
         response = admin_client_.get('/reports/download-guest/', {
@@ -161,7 +159,6 @@ class TestReports:
         })
         assert response.status_code == 200
 
-    @known_bug('SEC-14', 'CSV-отчёт уязвим к formula injection')
     def test_csv_escapes_formulas(self, admin_client_, variant, specialist, cabinet):
         f.BookingFactory(service_variant=variant, specialist=specialist, cabinet=cabinet,
                          guest__display_name='=HYPERLINK("http://evil")', start_time=f.tomorrow_at(16))

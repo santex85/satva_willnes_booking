@@ -506,7 +506,7 @@ class GuestAdmin(admin.ModelAdmin):
                 return JsonResponse({'success': False, 'error': 'Некоторые гости-дубли не найдены'}, status=404)
             
             # Выполняем объединение
-            bookings_updated = merge_guests(primary_guest, list(duplicate_guests))
+            bookings_updated = merge_guests(primary_guest, list(duplicate_guests), user=request.user)
             
             return JsonResponse({
                 'success': True,
@@ -528,7 +528,7 @@ class GuestAdmin(admin.ModelAdmin):
         primary = queryset.annotate(booking_count=Count('bookings')).order_by('-booking_count').first()
         duplicates = queryset.exclude(id=primary.id)
         
-        bookings_updated = merge_guests(primary, list(duplicates))
+        bookings_updated = merge_guests(primary, list(duplicates), user=request.user)
         
         messages.success(
             request,

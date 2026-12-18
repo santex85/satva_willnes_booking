@@ -320,6 +320,18 @@ class ReportForm(forms.Form):
         empty_label='Все специалисты'
     )
 
+    MAX_DAYS = 366
+
+    def clean(self):
+        cleaned = super().clean()
+        start, end = cleaned.get('start_date'), cleaned.get('end_date')
+        if start and end:
+            if end < start:
+                raise forms.ValidationError('Конечная дата раньше начальной — поменяйте даты местами.')
+            if (end - start).days >= self.MAX_DAYS:
+                raise forms.ValidationError('Период отчёта — не больше года.')
+        return cleaned
+
 
 class SpecialistRegistrationForm(forms.Form):
     """Форма регистрации специалиста"""

@@ -988,7 +988,7 @@ class ReportSummaryView(APIView):
         by_service = list(
             qs.exclude(status__in=Booking.NON_BLOCKING_STATUSES)
             .values('service_variant__service__name', 'service_variant__name_suffix')
-            .annotate(count=Count('id'), revenue=Sum('service_variant__price'))
+            .annotate(count=Count('id'), revenue=Sum(Booking.effective_price_expr()))
             .order_by('-count')
         )
 

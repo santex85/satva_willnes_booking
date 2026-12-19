@@ -297,6 +297,7 @@ class BookingSerializer(serializers.ModelSerializer):
             'end_time',
             'status',
             'status_display',
+            'price_at_booking',
             'series',
             'series_id',
             'sequence',
@@ -304,7 +305,7 @@ class BookingSerializer(serializers.ModelSerializer):
             'recurrence',
             'force',
         ]
-        read_only_fields = ['end_time', 'created_by', 'sequence', 'series']
+        read_only_fields = ['end_time', 'created_by', 'sequence', 'series', 'price_at_booking']
 
     def validate_guest_name(self, value):
         if not value or len(value.strip()) < 2:

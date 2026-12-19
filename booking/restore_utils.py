@@ -1,6 +1,8 @@
 """
 Утилиты для восстановления удаленных бронирований.
 """
+from decimal import Decimal, InvalidOperation
+
 from django.db import transaction
 from django.utils import timezone
 from django.core.exceptions import ValidationError
@@ -167,6 +169,14 @@ def restore_booking(deleted_booking_id, restored_by=None, force=False):
         created_by = User.objects.filter(pk=booking_data.get('created_by_id')).first() \
             if booking_data.get('created_by_id') else None
 
+        # Цена на момент записи из архива; в старых архивах ключа нет — тогда её зафиксирует save().
+        archived_price = None
+        if booking_data.get('price_at_booking') not in (None, ''):
+            try:
+                archived_price = Decimal(str(booking_data['price_at_booking']))
+            except InvalidOperation:
+                archived_price = None
+
         booking = Booking(
             id=original_id if id_free else None,
             guest=guest,
@@ -181,6 +191,7 @@ def restore_booking(deleted_booking_id, restored_by=None, force=False):
             created_by=created_by or restored_by,
             series=series,
             sequence=booking_data.get('sequence') or 1,
+            price_at_booking=archived_price,
         )
         booking.save(force_insert=True)
 

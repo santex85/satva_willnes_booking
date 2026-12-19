@@ -34,6 +34,7 @@ def booking_snapshot(booking):
         'created_by_username': booking.created_by.username if booking.created_by_id else None,
         'series_id': booking.series_id,
         'sequence': booking.sequence,
+        'price_at_booking': str(booking.price_at_booking) if booking.price_at_booking is not None else None,
     }
 
 

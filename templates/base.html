@@ -202,6 +202,9 @@
                         <a class="nav-link" href="{% url 'staff_list' %}"><i class="bi bi-person-badge"></i> Сотрудники{% if pending_staff_count %} <span class="badge rounded-pill text-bg-warning" title="Заявки на регистрацию">{{ pending_staff_count }}</span>{% endif %}</a>
                     </li>
                     <li class="nav-item">
+                        <a class="nav-link" href="{% url 'catalog_list' %}"><i class="bi bi-list-stars"></i> Услуги</a>
+                    </li>
+                    <li class="nav-item">
                         <a class="nav-link" href="{% url 'specialists_overview' %}"><i class="bi bi-people"></i> Графики</a>
                     </li>
                     <li class="nav-item">

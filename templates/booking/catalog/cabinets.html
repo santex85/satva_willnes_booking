@@ -1,0 +1,96 @@
+{% extends 'base.html' %}
+{% block title %}Кабинеты{% endblock %}
+
+{% block content %}
+<div class="d-flex flex-wrap justify-content-between align-items-center gap-2 mb-3">
+    <h1 class="h3 mb-0"><i class="bi bi-door-open"></i> Кабинеты</h1>
+    <a class="btn btn-outline-secondary btn-sm" href="{% url 'catalog_list' %}"><i class="bi bi-arrow-left"></i> Услуги</a>
+</div>
+
+{% if confirm_cabinet %}
+<div class="alert alert-warning">
+    <p class="mb-2">В кабинете «{{ confirm_cabinet.name }}» будущих записей: <b>{{ confirm_count }}</b>.
+       Отключение не изменит и не отменит записи, но в этот кабинет больше нельзя будет записывать новых гостей. Отключить?</p>
+    <form method="post" class="d-flex gap-2">
+        {% csrf_token %}
+        <input type="hidden" name="action" value="cabinet_toggle">
+        <input type="hidden" name="id" value="{{ confirm_cabinet.pk }}">
+        <input type="hidden" name="active" value="0">
+        <input type="hidden" name="confirm" value="1">
+        <button class="btn btn-warning btn-sm">Да, отключить</button>
+        <a class="btn btn-outline-secondary btn-sm" href="{% url 'catalog_cabinets' %}">Отмена</a>
+    </form>
+</div>
+{% endif %}
+
+<div class="list-group mb-3">
+    {% for c in cabinets %}
+    <div class="list-group-item d-flex flex-wrap align-items-center gap-2 {% if not c.is_active %}text-body-secondary{% endif %}">
+        <form method="post" class="d-flex flex-wrap gap-2 flex-grow-1 align-items-center">
+            {% csrf_token %}
+            <input type="hidden" name="action" value="cabinet_save">
+            <input type="hidden" name="id" value="{{ c.pk }}">
+            <input class="form-control form-control-sm" style="max-width: 14rem" name="cab-name" value="{{ c.name }}" aria-label="Название">
+            <select class="form-select form-select-sm" style="max-width: 14rem" name="cab-cabinet_type" aria-label="Тип">
+                {% for t in types %}<option value="{{ t.pk }}" {% if t.pk == c.cabinet_type_id %}selected{% endif %}>{{ t.name }}</option>{% endfor %}
+            </select>
+            <button class="btn btn-outline-primary btn-sm">Сохранить</button>
+            {% if not c.is_active %}<span class="badge text-bg-secondary">Отключён</span>{% endif %}
+        </form>
+        <form method="post">
+            {% csrf_token %}
+            <input type="hidden" name="action" value="cabinet_toggle">
+            <input type="hidden" name="id" value="{{ c.pk }}">
+            <input type="hidden" name="active" value="{% if c.is_active %}0{% else %}1{% endif %}">
+            <button class="btn btn-outline-secondary btn-sm">{% if c.is_active %}Отключить{% else %}Включить{% endif %}</button>
+        </form>
+    </div>
+    {% empty %}
+    <div class="list-group-item text-body-secondary">Кабинетов нет.</div>
+    {% endfor %}
+</div>
+
+<form method="post" class="card card-body mb-4">
+    {% csrf_token %}
+    <input type="hidden" name="action" value="cabinet_save">
+    <div class="fw-semibold mb-2">Добавить кабинет</div>
+    {% for e in cabinet_form.non_field_errors %}<div class="text-danger small">{{ e }}</div>{% endfor %}
+    <div class="row g-2 align-items-start">
+        <div class="col-12 col-md-5">{{ cabinet_form.name }}{% for e in cabinet_form.name.errors %}<div class="invalid-feedback d-block">{{ e }}</div>{% endfor %}</div>
+        <div class="col-12 col-md-4">{{ cabinet_form.cabinet_type }}{% for e in cabinet_form.cabinet_type.errors %}<div class="invalid-feedback d-block">{{ e }}</div>{% endfor %}</div>
+        <div class="col-12 col-md-3"><button class="btn btn-primary btn-sm"><i class="bi bi-plus-lg"></i> Добавить</button></div>
+    </div>
+</form>
+
+<h2 class="h5">Типы кабинетов</h2>
+<div class="list-group mb-3">
+    {% for t in types %}
+    <div class="list-group-item d-flex flex-wrap align-items-center gap-2">
+        <form method="post" class="d-flex gap-2 flex-grow-1">
+            {% csrf_token %}
+            <input type="hidden" name="action" value="type_save">
+            <input type="hidden" name="id" value="{{ t.pk }}">
+            <input class="form-control form-control-sm" style="max-width: 16rem" name="type-name" value="{{ t.name }}" aria-label="Название типа">
+            <button class="btn btn-outline-primary btn-sm">Сохранить</button>
+            <span class="small text-body-secondary align-self-center">кабинетов: {{ t.cabinets_count }}, услуг: {{ t.services_count }}</span>
+        </form>
+        <form method="post">
+            {% csrf_token %}
+            <input type="hidden" name="action" value="type_delete">
+            <input type="hidden" name="id" value="{{ t.pk }}">
+            <button class="btn btn-outline-danger btn-sm" {% if t.cabinets_count or t.services_count %}disabled title="Тип используется"{% endif %}
+                    onclick="return confirm('Удалить тип «{{ t.name|escapejs }}»?')"><i class="bi bi-trash"></i></button>
+        </form>
+    </div>
+    {% endfor %}
+</div>
+<form method="post" class="card card-body">
+    {% csrf_token %}
+    <input type="hidden" name="action" value="type_save">
+    <div class="fw-semibold mb-2">Добавить тип</div>
+    <div class="d-flex flex-wrap gap-2">
+        <div>{{ type_form.name }}{% for e in type_form.name.errors %}<div class="invalid-feedback d-block">{{ e }}</div>{% endfor %}</div>
+        <div><button class="btn btn-primary btn-sm"><i class="bi bi-plus-lg"></i> Добавить</button></div>
+    </div>
+</form>
+{% endblock %}

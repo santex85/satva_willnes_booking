@@ -120,6 +120,27 @@ class ServiceVariant(models.Model):
         verbose_name = 'Вариант услуги'
         verbose_name_plural = 'Варианты услуг'
 
+    def save(self, *args, **kwargs):
+        """
+        Перед сменой цены фиксируем СТАРУЮ цену в бронях и архивных бронях, где снимка ещё нет
+        (пока не выполнен backfill_booking_prices), иначе новая цена переписала бы историю.
+        Работает для любого пути записи (раздел «Услуги», Django-админка, код).
+        """
+        if self.pk is None or self._state.adding:
+            return super().save(*args, **kwargs)
+        from django.db import transaction
+        with transaction.atomic():
+            old = type(self).objects.select_for_update().filter(pk=self.pk).values_list('price', flat=True).first()
+            if old is not None and old != self.price:
+                Booking.objects.filter(service_variant_id=self.pk, price_at_booking__isnull=True) \
+                    .update(price_at_booking=old)
+                for archived in DeletedBooking.objects.filter(
+                        booking_data__service_variant_id=self.pk, restored=False):
+                    if archived.booking_data.get('price_at_booking') is None:
+                        archived.booking_data['price_at_booking'] = str(old)
+                        archived.save(update_fields=['booking_data'])
+            return super().save(*args, **kwargs)
+
     def __str__(self):
         return f"{self.service.name} - {self.name_suffix}"
 
@@ -639,6 +660,16 @@ class Booking(models.Model):
         default='confirmed',
         verbose_name='Статус'
     )
+    price_at_booking = models.DecimalField(
+        max_digits=10,
+        decimal_places=2,
+        null=True,
+        blank=True,
+        editable=False,
+        verbose_name='Цена на момент записи',
+        help_text='Цена варианта услуги, зафиксированная при записи. Пусто у старых броней — '
+                  'тогда в отчётах берётся текущая цена варианта.'
+    )
 
     class Meta:
         verbose_name = 'Бронирование'
@@ -660,6 +691,19 @@ class Booking(models.Model):
     def refresh_from_db(self, *args, **kwargs):
         super().refresh_from_db(*args, **kwargs)
         self._snapshot()
+
+    @property
+    def effective_price(self):
+        """Цена брони для отчётов: зафиксированная при записи, иначе (старые брони) текущая цена варианта."""
+        if self.price_at_booking is not None:
+            return self.price_at_booking
+        return self.service_variant.price
+
+    @staticmethod
+    def effective_price_expr():
+        """SQL-выражение той же логики для агрегатов: Sum(Booking.effective_price_expr())."""
+        from django.db.models.functions import Coalesce
+        return Coalesce('price_at_booking', 'service_variant__price')
 
     def _snapshot(self):
         """Запомнить значения, загруженные из БД, чтобы понимать, что именно меняется при save()."""
@@ -715,6 +759,20 @@ class Booking(models.Model):
         start, _specialist, variant_id, _status = original
         return start != self.start_time or variant_id != self.service_variant_id
 
+    def _fix_price_snapshot(self):
+        """
+        Зафиксировать цену: при создании (если не задана явно, напр. при восстановлении из архива)
+        и при смене варианта услуги. Остальные правки (статус, комментарий, перенос) цену не трогают.
+        Возвращает True, если значение изменено.
+        """
+        original = getattr(self, '_original_slot', None)
+        variant_changed = (not self._state.adding and original is not None
+                           and original[2] != self.service_variant_id)
+        if (self._state.adding and self.price_at_booking is None) or variant_changed:
+            self.price_at_booking = self.service_variant.price
+            return True
+        return False
+
     def save(self, *args, skip_availability_check=False, **kwargs):
         """
         * не даёт записать к мастеру в нерабочее время (при создании/переносе);
@@ -731,9 +789,13 @@ class Booking(models.Model):
             total_duration = self.service_variant.duration_minutes + settings.buffer_time_minutes
             self.end_time = self.start_time + timedelta(minutes=total_duration)
         self._resolve_guest()
+        price_set = self._fix_price_snapshot()
         update_fields = kwargs.get('update_fields')
         if update_fields is not None:
-            kwargs['update_fields'] = set(update_fields) | {'end_time', 'guest', 'guest_name'}
+            extra = {'end_time', 'guest', 'guest_name'}
+            if price_set:
+                extra.add('price_at_booking')
+            kwargs['update_fields'] = set(update_fields) | extra
         super().save(*args, **kwargs)
         self._snapshot()
 

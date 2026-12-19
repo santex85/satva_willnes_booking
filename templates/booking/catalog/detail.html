@@ -1,0 +1,124 @@
+{% extends 'base.html' %}
+{% block title %}{% if is_new %}Новая услуга{% else %}{{ service.name }}{% endif %}{% endblock %}
+
+{% block content %}
+<div class="d-flex flex-wrap justify-content-between align-items-center gap-2 mb-3">
+    <h1 class="h3 mb-0">{% if is_new %}Новая услуга{% else %}{{ service.name }}{% endif %}</h1>
+    <a class="btn btn-outline-secondary btn-sm" href="{% url 'catalog_list' %}"><i class="bi bi-arrow-left"></i> Все услуги</a>
+</div>
+
+<div class="card mb-4">
+    <div class="card-body">
+        <form method="post" action="{% if is_new %}{% url 'catalog_service_new' %}{% else %}{% url 'catalog_service_detail' service.pk %}{% endif %}">
+            {% csrf_token %}
+            <input type="hidden" name="action" value="service">
+            {% if service_form.non_field_errors %}<div class="alert alert-danger">{{ service_form.non_field_errors }}</div>{% endif %}
+            <div class="mb-3">
+                <label class="form-label" for="{{ service_form.name.id_for_label }}">Название</label>
+                {{ service_form.name }}
+                {% for e in service_form.name.errors %}<div class="invalid-feedback d-block">{{ e }}</div>{% endfor %}
+            </div>
+            <div class="mb-3">
+                <label class="form-label" for="{{ service_form.description.id_for_label }}">Описание</label>
+                {{ service_form.description }}
+            </div>
+            <div class="mb-3">
+                <label class="form-label d-block">Типы кабинетов</label>
+                {% for cb in service_form.required_cabinet_types %}
+                    <div class="form-check form-check-inline">{{ cb.tag }} <label class="form-check-label" for="{{ cb.id_for_label }}">{{ cb.choice_label }}</label></div>
+                {% endfor %}
+                {% for e in service_form.required_cabinet_types.errors %}<div class="invalid-feedback d-block">{{ e }}</div>{% endfor %}
+                <div class="form-text">{{ service_form.required_cabinet_types.help_text }}</div>
+            </div>
+            <button class="btn btn-primary">{% if is_new %}Создать{% else %}Сохранить{% endif %}</button>
+        </form>
+    </div>
+</div>
+
+{% if not is_new %}
+<h2 class="h5">Варианты</h2>
+<div class="alert alert-info small">
+    <i class="bi bi-info-circle"></i>
+    Изменение <b>цены</b> не затрагивает существующие записи: у них цена фиксируется в момент записи.
+    Изменение <b>длительности</b> влияет только на новые записи и переносы; у существующих записей время окончания не меняется.
+</div>
+
+{% for row in variant_rows %}
+<form method="post" class="card card-body mb-2">
+    {% csrf_token %}
+    <input type="hidden" name="variant_id" value="{{ row.variant.pk }}">
+    <div class="row g-2 align-items-end">
+        <div class="col-12 col-md-4">
+            <label class="form-label small mb-0" for="{{ row.form.name_suffix.id_for_label }}">Название варианта</label>
+            {{ row.form.name_suffix }}
+            {% for e in row.form.name_suffix.errors %}<div class="invalid-feedback d-block">{{ e }}</div>{% endfor %}
+        </div>
+        <div class="col-6 col-md-2">
+            <label class="form-label small mb-0" for="{{ row.form.duration_minutes.id_for_label }}">Минут</label>
+            {{ row.form.duration_minutes }}
+            {% for e in row.form.duration_minutes.errors %}<div class="invalid-feedback d-block">{{ e }}</div>{% endfor %}
+        </div>
+        <div class="col-6 col-md-3">
+            <label class="form-label small mb-0" for="{{ row.form.price.id_for_label }}">Цена</label>
+            {{ row.form.price }}
+            {% for e in row.form.price.errors %}<div class="invalid-feedback d-block">{{ e }}</div>{% endfor %}
+        </div>
+        <div class="col-12 col-md-3 d-flex gap-1">
+            <button class="btn btn-outline-primary btn-sm" name="action" value="variant_save">Сохранить</button>
+            <button class="btn btn-outline-danger btn-sm" name="action" value="variant_delete"
+                    {% if row.bookings or row.archived %}disabled title="На вариант есть записи — удалить нельзя"{% endif %}
+                    onclick="return confirm('Удалить вариант «{{ row.variant.name_suffix|escapejs }}»?')"><i class="bi bi-trash"></i></button>
+        </div>
+    </div>
+    {% if row.bookings or row.archived %}
+        <div class="form-text">Записей: {{ row.bookings }}{% if row.archived %}, в удалённых: {{ row.archived }}{% endif %} — вариант удалить нельзя, можно поменять цену.</div>
+    {% endif %}
+</form>
+{% empty %}
+    <div class="alert alert-warning">Вариантов нет — пока их не добавите, эту услугу нельзя записать.</div>
+{% endfor %}
+
+<form method="post" class="card card-body mb-4 border-primary-subtle">
+    {% csrf_token %}
+    <div class="fw-semibold mb-2">Добавить вариант</div>
+    <div class="row g-2 align-items-end">
+        <div class="col-12 col-md-4">
+            <label class="form-label small mb-0" for="{{ new_variant_form.name_suffix.id_for_label }}">Название варианта</label>
+            {{ new_variant_form.name_suffix }}
+            {% for e in new_variant_form.name_suffix.errors %}<div class="invalid-feedback d-block">{{ e }}</div>{% endfor %}
+        </div>
+        <div class="col-6 col-md-2">
+            <label class="form-label small mb-0" for="{{ new_variant_form.duration_minutes.id_for_label }}">Минут</label>
+            {{ new_variant_form.duration_minutes }}
+            {% for e in new_variant_form.duration_minutes.errors %}<div class="invalid-feedback d-block">{{ e }}</div>{% endfor %}
+        </div>
+        <div class="col-6 col-md-3">
+            <label class="form-label small mb-0" for="{{ new_variant_form.price.id_for_label }}">Цена</label>
+            {{ new_variant_form.price }}
+            {% for e in new_variant_form.price.errors %}<div class="invalid-feedback d-block">{{ e }}</div>{% endfor %}
+        </div>
+        <div class="col-12 col-md-3">
+            <button class="btn btn-primary btn-sm" name="action" value="variant_add"><i class="bi bi-plus-lg"></i> Добавить</button>
+        </div>
+    </div>
+</form>
+
+<h2 class="h5">Кто выполняет</h2>
+{% if performers %}
+    <ul class="list-inline">
+        {% for p in performers %}<li class="list-inline-item"><a href="{% url 'staff_detail' p.user_id %}">{{ p.full_name }}</a></li>{% endfor %}
+    </ul>
+{% else %}
+    <p class="text-body-secondary">Пока никто не выполняет эту услугу.</p>
+{% endif %}
+<a class="btn btn-outline-secondary btn-sm mb-4" href="{% url 'staff_services_matrix' %}"><i class="bi bi-grid-3x3-gap"></i> Назначить специалистов (матрица услуг)</a>
+
+<h2 class="h5">Удаление</h2>
+<form method="post">
+    {% csrf_token %}
+    <p class="small text-body-secondary">Услугу можно удалить, только если у неё нет вариантов и её не выполняет ни один специалист.</p>
+    <button class="btn btn-outline-danger btn-sm" name="action" value="service_delete"
+            onclick="return confirm('Удалить услугу «{{ service.name|escapejs }}»?')"><i class="bi bi-trash"></i> Удалить услугу</button>
+</form>
+{% endif %}
+{% endblock %}

@@ -8,6 +8,7 @@ from . import views
 from . import api_key_views
 from . import schedule_views
 from . import staff_views
+from . import catalog_views
 
 logger = logging.getLogger(__name__)
 
@@ -51,6 +52,10 @@ urlpatterns = [
     path('staff/services/', staff_views.staff_services_matrix_view, name='staff_services_matrix'),
     path('staff/services/toggle/', staff_views.staff_service_toggle_view, name='staff_service_toggle'),
     path('staff/<int:user_id>/', staff_views.staff_detail_view, name='staff_detail'),
+    path('services/', catalog_views.service_list_view, name='catalog_list'),
+    path('services/new/', catalog_views.service_create_view, name='catalog_service_new'),
+    path('services/cabinets/', catalog_views.cabinets_view, name='catalog_cabinets'),
+    path('services/<int:pk>/', catalog_views.service_detail_view, name='catalog_service_detail'),
     path('specialists/<int:specialist_id>/hours/', schedule_views.working_hours_view,
          name='specialist_working_hours'),
     path('schedule-exceptions/<int:pk>/delete/', schedule_views.delete_schedule_exception_view,

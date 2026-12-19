@@ -1926,7 +1926,7 @@ def reports_view(request):
                 guest_obj = group['guest_obj']
                 name = guest_obj.display_name if guest_obj else ident
                 items = group['bookings']
-                total = sum((b.service_variant.price for b in items), Decimal('0'))
+                total = sum((b.effective_price for b in items), Decimal('0'))
                 minutes = sum(b.service_variant.duration_minutes for b in items)
                 hours, rest = divmod(minutes, 60)
                 duration_display = (f"{hours} ч {rest} мин" if rest else f"{hours} ч") if hours else f"{minutes} мин"
@@ -1942,7 +1942,7 @@ def reports_view(request):
                     'specialist': b.specialist.full_name,
                     'cabinet': b.cabinet.name,
                     'status': b.get_status_display(),
-                    'price': b.service_variant.price,
+                    'price': b.effective_price,
                     'duration_minutes': b.service_variant.duration_minutes,
                     'guest_room_number': (b.guest_room_number or '').strip() or None,
                 } for b in items]
@@ -2068,7 +2068,7 @@ def download_report_view(request):
         local_start = timezone.localtime(booking.start_time)
         local_end = timezone.localtime(booking.end_time)
         
-        cost = booking.service_variant.price
+        cost = booking.effective_price
         total_cost += cost
         
         row = [
@@ -2160,7 +2160,7 @@ def download_guest_report_view(request):
     # Данные
     for booking in bookings_query:
         local_start = timezone.localtime(booking.start_time)
-        cost = booking.service_variant.price
+        cost = booking.effective_price
         total_cost += cost
         
         row = [

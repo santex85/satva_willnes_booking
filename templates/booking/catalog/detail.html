@@ -27,6 +27,7 @@
                 {% for cb in service_form.required_cabinet_types %}
                     <div class="form-check form-check-inline">{{ cb.tag }} <label class="form-check-label" for="{{ cb.id_for_label }}">{{ cb.choice_label }}</label></div>
                 {% endfor %}
+                {% for e in service_form.required_cabinet_types.errors %}<div class="invalid-feedback d-block">{{ e }}</div>{% endfor %}
                 <div class="form-text">{{ service_form.required_cabinet_types.help_text }}</div>
             </div>
             <button class="btn btn-primary">{% if is_new %}Создать{% else %}Сохранить{% endif %}</button>

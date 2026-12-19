@@ -80,8 +80,8 @@ def test_admin_roles_can_open_pages(request, role, service, variant, cabinet):
         assert client.get(url).status_code == 200
 
 
-def test_both_roles_can_write(both_client):
-    response = both_client.post('/services/new/', {'name': 'Новая'})
+def test_both_roles_can_write(both_client, cabinet_type):
+    response = both_client.post('/services/new/', {'name': 'Новая', 'required_cabinet_types': [cabinet_type.pk]})
     assert response.status_code == 302 and Service.objects.filter(name='Новая').exists()
 
 
@@ -111,10 +111,21 @@ def test_create_service_and_variants(admin_client_, admin_user, cabinet_type):
     assert ADDITION in flags and CHANGE in flags
 
 
-def test_edit_service(admin_client_, service):
+def test_edit_service(admin_client_, service, cabinet_type):
+    admin_client_.post(f'/services/{service.pk}/', {'action': 'service', 'name': 'Переименовано', 'description': '',
+                                                    'required_cabinet_types': [cabinet_type.pk]})
+    service.refresh_from_db()
+    assert service.name == 'Переименовано' and list(service.required_cabinet_types.all()) == [cabinet_type]
+
+
+def test_cabinet_type_is_required(admin_client_, service, cabinet_type):
+    # Без типа кабинета запись не найдёт ни одного кабинета, поэтому форма требует хотя бы один тип.
+    response = admin_client_.post('/services/new/', {'name': 'Без кабинета'})
+    assert response.status_code == 200 and not Service.objects.filter(name='Без кабинета').exists()
+    assert 'Отметьте хотя бы один тип кабинета' in response.content.decode()
     admin_client_.post(f'/services/{service.pk}/', {'action': 'service', 'name': 'Переименовано', 'description': ''})
     service.refresh_from_db()
-    assert service.name == 'Переименовано' and service.required_cabinet_types.count() == 0
+    assert service.name == 'Тайский массаж' and list(service.required_cabinet_types.all()) == [cabinet_type]
 
 
 def test_duplicate_service_name_refused_case_insensitive(admin_client_, service):

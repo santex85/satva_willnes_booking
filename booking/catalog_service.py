@@ -56,7 +56,7 @@ def save_service(form, actor):
     with transaction.atomic():
         creating = form.instance.pk is None
         service = form.save()
-        types = ', '.join(sorted(t.name for t in service.required_cabinet_types.all())) or 'любые'
+        types = ', '.join(sorted(t.name for t in service.required_cabinet_types.all())) or 'не выбраны'
         log_change(actor, service,
                    f'{"Создана" if creating else "Изменена"} услуга «{service.name}»; типы кабинетов: {types}',
                    ADDITION if creating else CHANGE)

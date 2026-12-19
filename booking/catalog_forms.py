@@ -20,9 +20,10 @@ def _clean_unique_name(form, field, queryset, label):
 
 class ServiceForm(InvalidMarkMixin, forms.ModelForm):
     required_cabinet_types = forms.ModelMultipleChoiceField(
-        label='Типы кабинетов', queryset=CabinetType.objects.order_by('name'), required=False,
+        label='Типы кабинетов', queryset=CabinetType.objects.order_by('name'), required=True,
         widget=forms.CheckboxSelectMultiple(attrs={'class': 'form-check-input'}),
-        help_text='Если ничего не отмечено, услугу можно записать в любой кабинет.',
+        help_text='Услугу можно записать только в кабинеты отмеченных типов.',
+        error_messages={'required': 'Отметьте хотя бы один тип кабинета — без него на услугу нельзя записать.'},
     )
 
     class Meta:

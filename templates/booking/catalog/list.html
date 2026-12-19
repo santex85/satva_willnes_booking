@@ -21,7 +21,7 @@
             <div>
                 <a class="fw-semibold text-decoration-none" href="{% url 'catalog_service_detail' s.pk %}">{{ s.name }}</a>
                 <div class="small text-body-secondary">
-                    Кабинеты: {% for t in s.required_cabinet_types.all %}{{ t.name }}{% if not forloop.last %}, {% endif %}{% empty %}любые{% endfor %}
+                    Кабинеты: {% for t in s.required_cabinet_types.all %}{{ t.name }}{% if not forloop.last %}, {% endif %}{% empty %}<span class="text-danger">не выбраны — записать нельзя</span>{% endfor %}
                 </div>
             </div>
             <div class="small">
